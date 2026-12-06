@@ -86,7 +86,7 @@ fn main() -> eframe::Result<()> {
     let _guard = match single::acquire() {
         single::Acquired::Primary(guard) => guard,
         single::Acquired::Secondary => {
-            single::ask_existing_to_show();
+            single::ask_existing_to_toggle();
             return Ok(());
         }
     };

@@ -83,6 +83,7 @@ pub struct RostodApp {
     /// runs, so a background rescan cannot put another app under that slot.
     pending_launch: Option<String>,
     show_requested: Arc<AtomicBool>,
+    hide_requested: Arc<AtomicBool>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_ok: bool,
     ever_focused: bool,
@@ -216,7 +217,12 @@ impl RostodApp {
         let (icon_tx, icon_rx) = mpsc::channel();
         let (sync_tx, sync_rx) = mpsc::channel();
         icons::spawn_loader(cc.egui_ctx.clone(), apps.clone(), icon_tx.clone());
-        single::watch_show_requests(show_requested.clone(), cc.egui_ctx.clone());
+        let hide_requested = Arc::new(AtomicBool::new(false));
+        single::watch_activation_requests(
+            show_requested.clone(),
+            hide_requested.clone(),
+            cc.egui_ctx.clone(),
+        );
 
         Self {
             apps,
@@ -227,6 +233,7 @@ impl RostodApp {
             search_focused: true,
             pending_launch: None,
             show_requested,
+            hide_requested,
             _hotkey_manager: manager,
             hotkey_ok,
             ever_focused: false,
@@ -434,6 +441,10 @@ impl RostodApp {
     }
 
     fn pump_hotkey(&mut self, ctx: &egui::Context) {
+        if self.hide_requested.swap(false, Ordering::Relaxed) {
+            self.hide(ctx);
+            return;
+        }
         if self.show_requested.swap(false, Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

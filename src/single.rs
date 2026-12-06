@@ -2,7 +2,7 @@
 //!
 //! A session-local named mutex decides who is the primary instance. A second
 //! launch signals the primary through a named event and exits, so the running
-//! menu raises itself instead of a duplicate process appearing.
+//! menu toggles itself instead of a duplicate process appearing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject, INFINITE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SetForegroundWindow, ShowWindow, SW_SHOWNORMAL,
+    FindWindowW, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_SHOWNORMAL,
 };
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\Rostod.Primary");
@@ -52,15 +52,14 @@ pub fn acquire() -> Acquired {
     }
 }
 
-/// Ask the primary instance to reveal itself.
-pub fn ask_existing_to_show() {
+/// Ask the primary instance to toggle itself, like the Windows Start button.
+pub fn ask_existing_to_toggle() {
     unsafe {
         if let Ok(event) = CreateEventW(None, false, false, SHOW_EVENT_NAME) {
             let _ = SetEvent(event);
             let _ = CloseHandle(event);
         }
     }
-    raise_primary_window();
 }
 
 /// Un-hide the menu window directly.
@@ -82,18 +81,36 @@ pub fn raise_primary_window() -> bool {
     }
 }
 
-/// Watch for second launches and trip the same flag the hotkey uses.
-pub fn watch_show_requests(show_requested: Arc<AtomicBool>, ctx: eframe::egui::Context) {
+/// Watch for second launches: hide a visible panel, show a hidden one.
+pub fn watch_activation_requests(
+    show_requested: Arc<AtomicBool>,
+    hide_requested: Arc<AtomicBool>,
+    ctx: eframe::egui::Context,
+) {
     std::thread::spawn(move || unsafe {
         let Ok(event) = CreateEventW(None, false, false, SHOW_EVENT_NAME) else {
             return;
         };
         loop {
             if WaitForSingleObject(event, INFINITE) == WAIT_OBJECT_0 {
-                show_requested.store(true, Ordering::Relaxed);
-                raise_primary_window();
+                if primary_visible() {
+                    hide_requested.store(true, Ordering::Relaxed);
+                } else {
+                    show_requested.store(true, Ordering::Relaxed);
+                    raise_primary_window();
+                }
                 ctx.request_repaint();
             }
         }
     });
+}
+
+/// Whether the running panel's window is currently on screen.
+fn primary_visible() -> bool {
+    unsafe {
+        match FindWindowW(None, w!("Rostod")) {
+            Ok(window) if !window.is_invalid() => IsWindowVisible(window).as_bool(),
+            _ => false,
+        }
+    }
 }
