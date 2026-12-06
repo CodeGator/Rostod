@@ -1,7 +1,7 @@
 //! Windows theme integration: light/dark mode, accent color and native fonts.
 
 use eframe::egui::{
-    self, Color32, FontData, FontDefinitions, FontFamily, Rounding, Stroke, Visuals,
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Rounding, Stroke, Visuals,
 };
 use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
 use winreg::RegKey;
@@ -40,6 +40,11 @@ impl Theme {
             .unwrap_or(false);
 
         Self::build(!light, read_accent(&hkcu).unwrap_or(FALLBACK_ACCENT))
+    }
+
+    /// Apply the user's choices over what Windows reports.
+    pub fn with_overrides(&self, dark: Option<bool>, accent: Option<Color32>) -> Self {
+        Self::build(dark.unwrap_or(self.dark), accent.unwrap_or(self.accent))
     }
 
     fn build(dark: bool, accent: Color32) -> Self {
@@ -151,6 +156,32 @@ impl Theme {
         style.visuals = visuals;
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.interact_size = egui::vec2(0.0, 20.0);
+        // egui's 14 px defaults read oversized next to the painted text, so
+        // widgets share the app's own type scale.
+        style.text_styles = [
+            (
+                egui::TextStyle::Heading,
+                FontId::new(15.0, FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Body,
+                FontId::new(12.5, FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Button,
+                FontId::new(12.5, FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Small,
+                FontId::new(11.0, FontFamily::Proportional),
+            ),
+            (
+                egui::TextStyle::Monospace,
+                FontId::new(12.0, FontFamily::Monospace),
+            ),
+        ]
+        .into();
         ctx.set_style(style);
     }
 

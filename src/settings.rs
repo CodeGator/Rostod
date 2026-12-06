@@ -36,6 +36,56 @@ impl ViewMode {
     }
 }
 
+/// Where the panel's colours come from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::System => "Follow Windows",
+            ThemeMode::Light => "Light",
+            ThemeMode::Dark => "Dark",
+        }
+    }
+
+    /// `None` leaves the choice to Windows.
+    pub fn dark(self) -> Option<bool> {
+        match self {
+            ThemeMode::System => None,
+            ThemeMode::Light => Some(false),
+            ThemeMode::Dark => Some(true),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "system" => Some(ThemeMode::System),
+            "light" => Some(ThemeMode::Light),
+            "dark" => Some(ThemeMode::Dark),
+            _ => None,
+        }
+    }
+}
+
+/// The shortcut that summons Rostod, in settings form.
+pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
+
 /// Where the panel sits on its monitor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Anchor {
@@ -137,6 +187,12 @@ pub struct Settings {
     pub anchor: Anchor,
     /// Which display it opens on.
     pub monitor: MonitorChoice,
+    /// Light or dark, or whatever Windows is using.
+    pub theme: ThemeMode,
+    /// Accent as `RRGGBB`; `None` follows the Windows accent.
+    pub accent: Option<String>,
+    /// Global summon shortcut, e.g. `ctrl+alt+space`.
+    pub hotkey: String,
     /// Pinned entries in grid order.
     pub pins: Vec<Pin>,
 }
@@ -148,6 +204,9 @@ impl Default for Settings {
             pins_expanded: false,
             anchor: Anchor::Center,
             monitor: MonitorChoice::Primary,
+            theme: ThemeMode::System,
+            accent: None,
+            hotkey: DEFAULT_HOTKEY.to_string(),
             pins: Vec::new(),
         }
     }
@@ -345,6 +404,22 @@ fn parse(text: &str) -> Settings {
             }
         } else if let Some(value) = line.strip_prefix("monitor=") {
             settings.monitor = MonitorChoice::parse(value);
+        } else if let Some(value) = line.strip_prefix("theme=") {
+            if let Some(mode) = ThemeMode::parse(value) {
+                settings.theme = mode;
+            }
+        } else if let Some(value) = line.strip_prefix("accent=") {
+            let value = value.trim();
+            settings.accent = if value.is_empty() || value.eq_ignore_ascii_case("system") {
+                None
+            } else {
+                Some(value.to_string())
+            };
+        } else if let Some(value) = line.strip_prefix("hotkey=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                settings.hotkey = value.to_string();
+            }
         } else if let Some(value) = line.strip_prefix("pin=") {
             if !value.is_empty() {
                 settings.pins.push(Pin::App(value.to_string()));
@@ -377,6 +452,12 @@ fn render(settings: &Settings) -> String {
     ));
     out.push_str(&format!("anchor={}\n", settings.anchor.as_str()));
     out.push_str(&format!("monitor={}\n", settings.monitor.as_str()));
+    out.push_str(&format!("theme={}\n", settings.theme.as_str()));
+    out.push_str(&format!(
+        "accent={}\n",
+        settings.accent.as_deref().unwrap_or("system")
+    ));
+    out.push_str(&format!("hotkey={}\n", settings.hotkey));
     for pin in &settings.pins {
         match pin {
             Pin::App(key) => out.push_str(&format!("pin={key}\n")),
@@ -487,6 +568,29 @@ mod tests {
         );
         assert!(settings.is_pinned("b"));
         assert!(!settings.is_pinned("a"));
+    }
+
+    #[test]
+    fn appearance_settings_survive_a_save_and_load() {
+        let mut settings = Settings::default();
+        settings.theme = ThemeMode::Dark;
+        settings.accent = Some("E3008C".to_string());
+        settings.hotkey = "ctrl+shift+space".to_string();
+
+        let restored = parse(&render(&settings));
+
+        assert_eq!(restored.theme, ThemeMode::Dark);
+        assert_eq!(restored.accent.as_deref(), Some("E3008C"));
+        assert_eq!(restored.hotkey, "ctrl+shift+space");
+    }
+
+    #[test]
+    fn following_windows_is_the_default_accent_and_shortcut() {
+        let restored = parse("theme=bogus\naccent=system\n");
+
+        assert_eq!(restored.theme, ThemeMode::System);
+        assert_eq!(restored.accent, None);
+        assert_eq!(restored.hotkey, DEFAULT_HOTKEY);
     }
 
     #[test]

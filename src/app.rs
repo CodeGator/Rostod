@@ -12,12 +12,13 @@ use eframe::egui::{
     Sense, Stroke, Vec2,
 };
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::apps::{self, AppEntry, Category};
 use crate::icons;
 use crate::monitors;
-use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ViewMode};
+use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ThemeMode, ViewMode};
 use crate::single;
 use crate::sync;
 use crate::theme::Theme;
@@ -38,6 +39,48 @@ const PIN_GAP: f32 = 4.0;
 /// Category cards per row, each a 2x2 preview with the name below.
 const CARD_COLS: usize = 4;
 const CARD_H: f32 = 150.0;
+
+/// Accent swatches offered on the Themes page.
+const ACCENTS: [(&str, u8, u8, u8); 8] = [
+    ("0078D4", 0x00, 0x78, 0xD4),
+    ("00B7C3", 0x00, 0xB7, 0xC3),
+    ("107C10", 0x10, 0x7C, 0x10),
+    ("FFB900", 0xFF, 0xB9, 0x00),
+    ("E3008C", 0xE3, 0x00, 0x8C),
+    ("8764B8", 0x87, 0x64, 0xB8),
+    ("E81123", 0xE8, 0x11, 0x23),
+    ("767676", 0x76, 0x76, 0x76),
+];
+
+/// Shortcuts offered for summoning the panel.
+const HOTKEY_CHOICES: [(&str, &str); 5] = [
+    ("ctrl+alt+space", "Ctrl + Alt + Space"),
+    ("ctrl+shift+space", "Ctrl + Shift + Space"),
+    ("ctrl+alt+r", "Ctrl + Alt + R"),
+    ("ctrl+alt+o", "Ctrl + Alt + O"),
+    ("ctrl+shift+r", "Ctrl + Shift + R"),
+];
+
+/// Pages of the Preferences window, one pane each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum PrefPage {
+    #[default]
+    General,
+    Themes,
+    Keys,
+}
+
+impl PrefPage {
+    const ALL: [PrefPage; 3] = [PrefPage::General, PrefPage::Themes, PrefPage::Keys];
+
+    fn label(self) -> &'static str {
+        match self {
+            PrefPage::General => "General",
+            PrefPage::Themes => "Themes",
+            PrefPage::Keys => "Key bindings",
+        }
+    }
+}
 /// Breathing room between the fixed Pinned block and the scrolling list.
 const PIN_GUTTER: f32 = 18.0;
 const PIN_ROWS: usize = 2;
@@ -443,6 +486,9 @@ pub struct RostodApp {
     folder_opened: Instant,
     preferences_open: bool,
     preferences_opened: Instant,
+    pref_page: PrefPage,
+    /// The registered global summon shortcut, if one took.
+    hotkey: Option<HotKey>,
     folders_expanded: HashSet<String>,
     settings: Settings,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
@@ -479,12 +525,22 @@ impl RostodApp {
         let theme = Theme::load();
         theme.apply(&cc.egui_ctx);
 
-        let manager = GlobalHotKeyManager::new().ok();
-        let mut hotkey_ok = false;
-        if let Some(manager) = manager.as_ref() {
-            let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-            hotkey_ok = manager.register(hotkey).is_ok();
-        }
+        // Settings first: the saved summon shortcut is registered below.
+        //
+        // First run: start with a few pins so the section is discoverable, the
+        // way Windows ships default tiles.
+        let settings = match settings::load() {
+            Some(saved) => saved,
+            None => {
+                let mut fresh = Settings::default();
+                for app in apps.iter().take(DEFAULT_PINS) {
+                    fresh.pin_app(&app.key);
+                }
+                fresh
+            }
+        };
+
+        let (manager, hotkey, hotkey_ok) = register_hotkey(&settings.hotkey);
 
         // Wake the UI from any thread when the global hotkey fires.
         {
@@ -514,19 +570,6 @@ impl RostodApp {
         icons::spawn_loader(cc.egui_ctx.clone(), apps.clone(), icon_tx.clone());
         single::watch_show_requests(show_requested.clone(), cc.egui_ctx.clone());
 
-        // First run: start with a few pins so the section is discoverable, the
-        // way Windows ships default tiles.
-        let settings = match settings::load() {
-            Some(saved) => saved,
-            None => {
-                let mut fresh = Settings::default();
-                for app in apps.iter().take(DEFAULT_PINS) {
-                    fresh.pin_app(&app.key);
-                }
-                fresh
-            }
-        };
-
         Self {
             apps,
             query: String::new(),
@@ -552,6 +595,8 @@ impl RostodApp {
             folder_opened: Instant::now(),
             preferences_open: false,
             preferences_opened: Instant::now(),
+            pref_page: PrefPage::General,
+            hotkey,
             folders_expanded: HashSet::new(),
             settings,
             store_rx: Some(apps::spawn_uwp_lookup()),
@@ -753,7 +798,7 @@ impl RostodApp {
             return;
         }
         self.last_theme_check = Instant::now();
-        let fresh = Theme::load();
+        let fresh = Theme::load().with_overrides(self.settings.theme.dark(), self.accent_override());
         if fresh != self.theme {
             self.theme = fresh;
             self.theme.apply(ctx);
@@ -1192,9 +1237,9 @@ impl RostodApp {
                         }
                         ui.add_space(10.0);
                         let hint = if self.hotkey_ok {
-                            "ctrl+alt+space"
+                            pretty_hotkey(&self.settings.hotkey).to_lowercase()
                         } else {
-                            "hotkey unavailable"
+                            "hotkey unavailable".to_string()
                         };
                         ui.label(RichText::new(hint).size(11.0).color(theme.dim));
                     });
@@ -1686,6 +1731,35 @@ impl RostodApp {
         });
     }
 
+    /// The accent the user picked, if they did not leave it to Windows.
+    fn accent_override(&self) -> Option<egui::Color32> {
+        let hex = self.settings.accent.as_deref()?;
+        let value = u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()?;
+        Some(egui::Color32::from_rgb(
+            (value >> 16) as u8,
+            (value >> 8) as u8,
+            value as u8,
+        ))
+    }
+
+    /// Register whatever shortcut the settings now hold.
+    fn apply_hotkey(&mut self) {
+        let Some(manager) = self._hotkey_manager.as_ref() else {
+            return;
+        };
+        let Some(fresh) = hotkey_from_text(&self.settings.hotkey) else {
+            return;
+        };
+        if let Some(old) = self.hotkey.take() {
+            let _ = manager.unregister(old);
+        }
+        self.hotkey_ok = manager.register(fresh).is_ok();
+        if self.hotkey_ok {
+            self.hotkey = Some(fresh);
+        }
+    }
+
+    /// Preferences, opened from the footer's gear.
     fn draw_preferences(&mut self, ctx: &egui::Context) {
         if !self.preferences_open {
             return;
@@ -1694,10 +1768,19 @@ impl RostodApp {
         let theme = self.theme;
         let strong = FontFamily::Name("strong".into());
         let screen = ctx.screen_rect();
-        let mut chosen: Option<ViewMode> = None;
+        let width = 372.0;
+        let nav_w = 104.0;
+        let content_w = width - nav_w - 10.0;
+        let body_h = (screen.height() * 0.62).clamp(200.0, 420.0);
+        let mut page = self.pref_page;
+        let mut view = self.settings.view;
+        let mut theme_mode = self.settings.theme;
+        let mut accent = self.settings.accent.clone();
+        let mut hotkey_choice = self.settings.hotkey.clone();
         let mut expanded: Option<bool> = None;
         let mut sync_requested = false;
         let mut quit_requested = false;
+        let mut close_requested = false;
         let mut inside = Rect::NOTHING;
         let mut anchor = self.settings.anchor;
         let mut monitor_choice = self.settings.monitor.clone();
@@ -1714,109 +1797,177 @@ impl RostodApp {
 
         egui::Area::new(Id::new("rostod_preferences"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.right() - 24.0, screen.bottom() - 46.0))
+            .fixed_pos(egui::pos2(screen.right() - 20.0, screen.bottom() - 44.0))
             .pivot(Align2::RIGHT_BOTTOM)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
+                egui::Frame::none()
                     .fill(theme.popup)
                     .stroke(Stroke::new(1.0_f32, theme.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::same(12.0))
                     .show(ui, |ui| {
-                        ui.set_min_width(224.0);
-                        ui.label(
-                            RichText::new("Preferences")
-                                .font(FontId::new(11.5, strong.clone()))
-                                .color(theme.dim),
-                        );
-                        ui.add_space(8.0);
+                        ui.set_width(width);
 
-                        ui.label(
-                            RichText::new("Start view")
-                                .size(11.5)
-                                .color(theme.dim),
-                        );
                         ui.horizontal(|ui| {
-                            for mode in [ViewMode::Category, ViewMode::NameGrid, ViewMode::NameList]
-                            {
-                                let active = self.settings.view == mode;
-                                let label = RichText::new(mode.label()).size(11.5).color(if active {
-                                    theme.accent_fg()
-                                } else {
-                                    theme.text
-                                });
-                                let button = egui::Button::new(label)
-                                    .frame(active)
-                                    .min_size(Vec2::new(0.0, 20.0));
-                                if ui.add(button).clicked() {
-                                    chosen = Some(mode);
-                                }
-                            }
-                        });
-                        ui.add_space(8.0);
-
-                        let mut show_all = self.settings.pins_expanded;
-                        let toggle = ui.checkbox(
-                            &mut show_all,
-                            RichText::new("Show all pins by default")
-                                .size(12.0)
-                                .color(theme.text),
-                        );
-                        if toggle.changed() {
-                            expanded = Some(show_all);
-                        }
-                        ui.add_space(8.0);
-
-                        ui.label(RichText::new("Position").size(11.5).color(theme.dim));
-                        egui::ComboBox::from_id_salt("rostod_anchor")
-                            .selected_text(anchor.label())
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                for option in Anchor::ALL {
-                                    ui.selectable_value(&mut anchor, option, option.label());
-                                }
-                            });
-
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("Monitor").size(11.5).color(theme.dim));
-                        egui::ComboBox::from_id_salt("rostod_monitor")
-                            .selected_text(monitor_label.clone())
-                            .width(200.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut monitor_choice,
-                                    MonitorChoice::Primary,
-                                    "Primary display",
-                                );
-                                ui.selectable_value(
-                                    &mut monitor_choice,
-                                    MonitorChoice::Cursor,
-                                    "Follow the cursor",
-                                );
-                                for monitor in &self.monitors {
-                                    ui.selectable_value(
-                                        &mut monitor_choice,
-                                        MonitorChoice::Device(monitor.device.clone()),
-                                        monitor.label(),
-                                    );
-                                }
-                            });
-                        ui.add_space(6.0);
-
-                        let sync_button = ui.add(
-                            egui::Button::new(
-                                RichText::new("Sync pins from Windows Start")
-                                    .size(12.0)
+                            ui.label(
+                                RichText::new("Preferences")
+                                    .font(FontId::new(13.5, strong.clone()))
                                     .color(theme.text),
-                            )
-                            .frame(false)
-                            .min_size(Vec2::new(200.0, 22.0)),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if close_button(ui, &theme).clicked() {
+                                    close_requested = true;
+                                }
+                            });
+                        });
+
+                        ui.add_space(10.0);
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(nav_w);
+                                for option in PrefPage::ALL {
+                                    let active = option == page;
+                                    if nav_item(ui, &theme, option.label(), active).clicked() {
+                                        page = option;
+                                    }
+                                    ui.add_space(2.0);
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(content_w);
+                                egui::ScrollArea::vertical()
+                                    .max_height(body_h)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        match page {
+                                            PrefPage::General => {
+                                pref_section(ui, &theme, &strong, "Appearance", true);
+                                pref_row(ui, &theme, "Start view", |ui| {
+                                    egui::ComboBox::from_id_salt("rostod_view")
+                                        .selected_text(RichText::new(view.label()).size(12.0))
+                                        .width(124.0)
+                                        .show_ui(ui, |ui| {
+                                            for mode in [
+                                                ViewMode::Category,
+                                                ViewMode::NameGrid,
+                                                ViewMode::NameList,
+                                            ] {
+                                                ui.selectable_value(&mut view, mode, mode.label());
+                                            }
+                                        });
+                                });
+                                ui.add_space(8.0);
+
+                                let mut show_all = self.settings.pins_expanded;
+                                if ui
+                                    .checkbox(
+                                        &mut show_all,
+                                        RichText::new("Show all pins by default")
+                                            .size(12.0)
+                                            .color(theme.text),
+                                    )
+                                    .changed()
+                                {
+                                    expanded = Some(show_all);
+                                }
+
+                                pref_section(ui, &theme, &strong, "Placement", false);
+                                pref_row(ui, &theme, "Position", |ui| {
+                                    egui::ComboBox::from_id_salt("rostod_anchor")
+                                        .selected_text(RichText::new(anchor.label()).size(12.0))
+                                        .width(124.0)
+                                        .show_ui(ui, |ui| {
+                                            for option in Anchor::ALL {
+                                                ui.selectable_value(
+                                                    &mut anchor,
+                                                    option,
+                                                    option.label(),
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.add_space(6.0);
+                                pref_row(ui, &theme, "Monitor", |ui| {
+                                    egui::ComboBox::from_id_salt("rostod_monitor")
+                                        .selected_text(RichText::new(monitor_label.clone()).size(12.0))
+                                        .width(124.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut monitor_choice,
+                                                MonitorChoice::Primary,
+                                                "Primary display",
+                                            );
+                                            ui.selectable_value(
+                                                &mut monitor_choice,
+                                                MonitorChoice::Cursor,
+                                                "Follow the cursor",
+                                            );
+                                            for monitor in &self.monitors {
+                                                ui.selectable_value(
+                                                    &mut monitor_choice,
+                                                    MonitorChoice::Device(
+                                                        monitor.device.clone(),
+                                                    ),
+                                                    monitor.label(),
+                                                );
+                                            }
+                                        });
+                                });
+
+                                pref_section(ui, &theme, &strong, "Windows Start", false);
+                                pref_row(ui, &theme, "Pinned list", |ui| {
+                                    let sync = ui.add(
+                                        egui::Button::new(
+                                            RichText::new("Sync from Start")
+                                                .size(12.0)
+                                                .color(theme.text),
+                                        )
+                                        .fill(theme.surface)
+                                        .stroke(Stroke::new(1.0_f32, theme.border))
+                                        .rounding(Rounding::same(6.0))
+                                        .min_size(Vec2::new(0.0, 24.0)),
+                                    );
+                                    if sync.clicked() {
+                                        sync_requested = true;
+                                    }
+                                });
+                                if let Some(status) = &self.sync_status {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(status).size(11.0).color(theme.dim));
+                                }
+                                            }
+                                            PrefPage::Themes => {
+                                                themes_page(
+                                                    ui,
+                                                    &theme,
+                                                    &strong,
+                                                    &mut theme_mode,
+                                                    &mut accent,
+                                                );
+                                            }
+                                            PrefPage::Keys => {
+                                                keys_page(
+                                                    ui,
+                                                    &theme,
+                                                    &strong,
+                                                    &mut hotkey_choice,
+                                                    self.hotkey_ok,
+                                                );
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+
+                        ui.add_space(10.0);
+                        let hairline = ui.max_rect();
+                        ui.painter().hline(
+                            egui::Rangef::new(hairline.left(), hairline.right()),
+                            ui.cursor().top(),
+                            Stroke::new(1.0_f32, theme.border),
                         );
-                        if sync_button.clicked() {
-                            sync_requested = true;
-                        }
-                        if let Some(status) = &self.sync_status {
-                            ui.label(RichText::new(status).size(10.5).color(theme.dim));
-                        }
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
 
                         let theme_line = format!(
                             "{} theme · accent #{:02X}{:02X}{:02X}",
@@ -1826,14 +1977,16 @@ impl RostodApp {
                             theme.accent.b()
                         );
                         ui.label(RichText::new(theme_line).size(11.0).color(theme.dim));
-
                         ui.add_space(8.0);
-                        let quit = ui.add(
+
+                        let quit = ui.add_sized(
+                            [width, 24.0],
                             egui::Button::new(
-                                RichText::new("Quit Rostod").size(12.0).color(theme.dim),
+                                RichText::new("Quit Rostod").size(12.0).color(theme.text),
                             )
-                            .frame(false)
-                            .min_size(Vec2::new(200.0, 24.0)),
+                            .fill(theme.surface)
+                            .stroke(Stroke::new(1.0_f32, theme.border))
+                            .rounding(Rounding::same(6.0)),
                         );
                         if quit.clicked() {
                             quit_requested = true;
@@ -1843,6 +1996,12 @@ impl RostodApp {
                     });
             });
 
+        if page != self.pref_page {
+            self.pref_page = page;
+        }
+        if close_requested {
+            self.preferences_open = false;
+        }
         if quit_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -1850,8 +2009,8 @@ impl RostodApp {
         if sync_requested {
             self.start_sync(ctx);
         }
-        if let Some(mode) = chosen {
-            self.set_view(mode);
+        if view != self.settings.view {
+            self.set_view(view);
         }
         if let Some(value) = expanded {
             self.settings.pins_expanded = value;
@@ -1863,6 +2022,18 @@ impl RostodApp {
             settings::save(&self.settings);
             self.place(ctx);
             self.reposition_at = Some(Instant::now() + Duration::from_millis(300));
+        }
+        if theme_mode != self.settings.theme || accent != self.settings.accent {
+            self.settings.theme = theme_mode;
+            self.settings.accent = accent;
+            settings::save(&self.settings);
+            self.refresh_theme(ctx, true);
+            self.theme.apply(ctx);
+        }
+        if hotkey_choice != self.settings.hotkey {
+            self.settings.hotkey = hotkey_choice;
+            settings::save(&self.settings);
+            self.apply_hotkey();
         }
         if self.preferences_opened.elapsed() > Duration::from_millis(150)
             && ctx.input(|input| input.pointer.any_pressed())
@@ -2523,6 +2694,327 @@ fn category_card(
     );
 
     response
+}
+
+/// Register the saved summon shortcut, reporting whether it took.
+fn register_hotkey(text: &str) -> (Option<GlobalHotKeyManager>, Option<HotKey>, bool) {
+    let manager = GlobalHotKeyManager::new().ok();
+    let Some(hotkey) = hotkey_from_text(text) else {
+        return (manager, None, false);
+    };
+    let ok = match manager.as_ref() {
+        Some(manager) => manager.register(hotkey).is_ok(),
+        None => false,
+    };
+    (manager, Some(hotkey), ok)
+}
+
+/// Parse `ctrl+alt+space` into a global hotkey.
+fn hotkey_from_text(text: &str) -> Option<HotKey> {
+    let mut modifiers = Modifiers::empty();
+    let mut code = None;
+    for part in text.split('+') {
+        match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
+            "alt" => modifiers |= Modifiers::ALT,
+            "shift" => modifiers |= Modifiers::SHIFT,
+            "win" | "super" | "meta" => modifiers |= Modifiers::SUPER,
+            other => code = code_for(other),
+        }
+    }
+    Some(HotKey::new(Some(modifiers), code?))
+}
+
+/// `Ctrl + Alt + Space` from `ctrl+alt+space`.
+fn pretty_hotkey(text: &str) -> String {
+    text.split('+')
+        .map(|part| {
+            let part = part.trim();
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+fn code_for(name: &str) -> Option<Code> {
+    use Code::*;
+    Some(match name {
+        "space" => Space,
+        "enter" => Enter,
+        "tab" => Tab,
+        "escape" => Escape,
+        "a" => KeyA,
+        "b" => KeyB,
+        "c" => KeyC,
+        "d" => KeyD,
+        "e" => KeyE,
+        "f" => KeyF,
+        "g" => KeyG,
+        "h" => KeyH,
+        "i" => KeyI,
+        "j" => KeyJ,
+        "k" => KeyK,
+        "l" => KeyL,
+        "m" => KeyM,
+        "n" => KeyN,
+        "o" => KeyO,
+        "p" => KeyP,
+        "q" => KeyQ,
+        "r" => KeyR,
+        "s" => KeyS,
+        "t" => KeyT,
+        "u" => KeyU,
+        "v" => KeyV,
+        "w" => KeyW,
+        "x" => KeyX,
+        "y" => KeyY,
+        "z" => KeyZ,
+        "0" => Digit0,
+        "1" => Digit1,
+        "2" => Digit2,
+        "3" => Digit3,
+        "4" => Digit4,
+        "5" => Digit5,
+        "6" => Digit6,
+        "7" => Digit7,
+        "8" => Digit8,
+        "9" => Digit9,
+        "f1" => F1,
+        "f2" => F2,
+        "f3" => F3,
+        "f4" => F4,
+        "f5" => F5,
+        "f6" => F6,
+        "f7" => F7,
+        "f8" => F8,
+        "f9" => F9,
+        "f10" => F10,
+        "f11" => F11,
+        "f12" => F12,
+        _ => return None,
+    })
+}
+
+/// The Themes page: light/dark override plus accent swatches.
+fn themes_page(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    strong: &FontFamily,
+    mode: &mut ThemeMode,
+    accent: &mut Option<String>,
+) {
+    pref_section(ui, theme, strong, "Theme", true);
+    pref_row(ui, theme, "Mode", |ui| {
+        egui::ComboBox::from_id_salt("rostod_theme_mode")
+            .selected_text(RichText::new(mode.label()).size(12.0))
+            .width(124.0)
+            .show_ui(ui, |ui| {
+                for option in ThemeMode::ALL {
+                    ui.selectable_value(mode, option, option.label());
+                }
+            });
+    });
+
+    ui.add_space(10.0);
+    pref_row(ui, theme, "Accent colour", |ui| {
+        let automatic = accent.is_none();
+        let chip = ui.add(
+            egui::Button::new(RichText::new("Windows").size(11.0).color(theme.text))
+                .fill(if automatic {
+                    theme.selection_fill()
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if automatic { theme.accent } else { theme.border },
+                ))
+                .rounding(Rounding::same(10.0))
+                .min_size(Vec2::new(0.0, 20.0)),
+        );
+        if chip.clicked() {
+            *accent = None;
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        for (hex, red, green, blue) in ACCENTS {
+            let colour = Color32::from_rgb(red, green, blue);
+            if accent_swatch(ui, theme, colour, accent.as_deref() == Some(hex)).clicked() {
+                *accent = Some(hex.to_string());
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Windows follows your system accent colour.")
+            .size(10.5)
+            .color(theme.dim),
+    );
+}
+
+/// The Key bindings page: the summon shortcut and what the keys do.
+fn keys_page(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    strong: &FontFamily,
+    hotkey: &mut String,
+    registered: bool,
+) {
+    pref_section(ui, theme, strong, "Global shortcut", true);
+    pref_row(ui, theme, "Show Rostod", |ui| {
+        egui::ComboBox::from_id_salt("rostod_hotkey")
+            .selected_text(RichText::new(pretty_hotkey(hotkey.as_str())).size(12.0))
+            .width(150.0)
+            .show_ui(ui, |ui| {
+                for (value, label) in HOTKEY_CHOICES {
+                    ui.selectable_value(hotkey, value.to_string(), label);
+                }
+            });
+    });
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if registered {
+            "Works from any app, even while the panel is hidden."
+        } else {
+            "That shortcut is already taken by another app."
+        })
+        .size(10.5)
+        .color(theme.dim),
+    );
+
+    pref_section(ui, theme, strong, "In the panel", false);
+    for (keys, action) in [
+        ("Enter", "Open the selected item"),
+        ("Esc", "Close the panel"),
+        ("↑ ↓", "Move through the list"),
+        ("← →", "Previous or next page"),
+        ("Ctrl + P", "Pin or unpin the selection"),
+    ] {
+        pref_row(ui, theme, action, |ui| {
+            ui.label(RichText::new(keys).size(12.0).color(theme.dim));
+        });
+    }
+}
+
+/// A round colour chip; the current accent gets a ring.
+fn accent_swatch(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    colour: Color32,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let centre = rect.center();
+    ui.painter().circle_filled(centre, 8.0, colour);
+    if selected {
+        ui.painter()
+            .circle_stroke(centre, 10.0, Stroke::new(2.0_f32, theme.text));
+    } else if response.hovered() {
+        ui.painter()
+            .circle_stroke(centre, 10.0, Stroke::new(1.0_f32, theme.dim));
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// A small painted X; Segoe UI has no glyph egui can rely on for one.
+fn close_button(ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(4.0), theme.hover);
+    }
+
+    let center = rect.center();
+    let d = 4.0;
+    let stroke = Stroke::new(
+        1.2_f32,
+        if response.hovered() { theme.text } else { theme.dim },
+    );
+    ui.painter().line_segment(
+        [
+            egui::pos2(center.x - d, center.y - d),
+            egui::pos2(center.x + d, center.y + d),
+        ],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            egui::pos2(center.x + d, center.y - d),
+            egui::pos2(center.x - d, center.y + d),
+        ],
+        stroke,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// One entry in the Preferences category list.
+fn nav_item(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(98.0, 24.0), Sense::click());
+    let rounding = Rounding::same(6.0);
+
+    if active {
+        ui.painter().rect_filled(rect, rounding, theme.selection_fill());
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, rounding, theme.hover);
+    }
+
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        if active { theme.text } else { theme.dim },
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// A titled group in the Preferences panel, with a hairline above it.
+fn pref_section(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    strong: &FontFamily,
+    title: &str,
+    first: bool,
+) {
+    if !first {
+        ui.add_space(12.0);
+        let rect = ui.max_rect();
+        ui.painter().hline(
+            egui::Rangef::new(rect.left(), rect.right()),
+            ui.cursor().top(),
+            Stroke::new(1.0_f32, theme.border),
+        );
+        ui.add_space(10.0);
+    }
+    ui.label(
+        RichText::new(title)
+            .font(FontId::new(11.0, strong.clone()))
+            .color(theme.dim),
+    );
+    ui.add_space(6.0);
+}
+
+/// A settings row: label on the left, control right-aligned.
+fn pref_row(ui: &mut egui::Ui, theme: &Theme, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(12.0).color(theme.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
 }
 
 /// A small gear, drawn rather than relying on a glyph being present.
