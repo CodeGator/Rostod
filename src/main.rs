@@ -4,6 +4,7 @@ mod app;
 mod apps;
 mod context;
 mod hotkey;
+mod icon;
 mod icons;
 mod menu;
 mod monitors;
@@ -15,6 +16,7 @@ mod startup;
 mod sync;
 mod sys;
 mod tabs;
+mod taskbar;
 mod theme;
 mod tray;
 
@@ -93,6 +95,7 @@ fn main() -> eframe::Result<()> {
     let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
 
     let show_requested = Arc::new(AtomicBool::new(false));
+    let theme = theme::Theme::load();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -102,7 +105,12 @@ fn main() -> eframe::Result<()> {
             .with_transparent(true)
             .with_resizable(false)
             .with_taskbar(false)
-            .with_always_on_top(),
+            .with_always_on_top()
+            .with_icon(Arc::new(egui::IconData {
+                rgba: icon::rgba(theme.accent),
+                width: 32,
+                height: 32,
+            })),
         ..Default::default()
     };
 

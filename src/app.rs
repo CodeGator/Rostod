@@ -34,6 +34,7 @@ use crate::single;
 use crate::startup;
 use crate::sync;
 use crate::tabs::TabView;
+use crate::taskbar;
 use crate::theme::Theme;
 use crate::tray;
 
@@ -110,6 +111,10 @@ pub struct RostodApp {
     /// Whether the sign-in entry starts this copy of Rostod.
     start_at_login: bool,
     startup_note: Option<String>,
+    /// A taskbar pin request waiting for the Windows prompt.
+    pin_request: Option<windows_future::IAsyncOperation<bool>>,
+    /// What to say under the taskbar pin button.
+    pin_note: Option<String>,
     /// Launched at sign-in: hide the panel once the event loop is running.
     start_hidden: bool,
     folders_expanded: HashSet<String>,
@@ -163,6 +168,10 @@ impl RostodApp {
         Theme::install_fonts(&cc.egui_ctx);
         let theme = Theme::load();
         theme.apply(&cc.egui_ctx);
+
+        // Windows will not pin an app it cannot find in Start, so keep a
+        // per-user entry pointing at this copy before the pin is requested.
+        let pin_note = taskbar::ensure_start_entry(theme.accent).err();
 
         // Settings first: the saved summon shortcut is registered below.
         //
@@ -240,6 +249,8 @@ impl RostodApp {
             hotkey_note: None,
             start_at_login: startup::current(),
             startup_note: None,
+            pin_request: None,
+            pin_note,
             start_hidden,
             folders_expanded: HashSet::new(),
             settings,
@@ -448,6 +459,45 @@ impl RostodApp {
         }
     }
 
+    /// Ask Windows to pin the app; its prompt is polled by pump_pin_request.
+    fn request_pin(&mut self) {
+        self.pin_note = None;
+        match taskbar::request_pin() {
+            Ok(request) => {
+                self.pin_request = Some(request);
+                self.pin_note = Some("Approve the Windows prompt to add the icon.".to_string());
+            }
+            Err(err) => self.pin_note = Some(err),
+        }
+    }
+
+    fn pump_pin_request(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.pin_request.take() else {
+            return;
+        };
+        match request.Status() {
+            Ok(windows_future::AsyncStatus::Completed) => {
+                self.pin_note = Some(match request.GetResults() {
+                    Ok(true) => "Rostod is pinned to the taskbar.".to_string(),
+                    Ok(false) => "Windows did not add the taskbar icon.".to_string(),
+                    Err(err) => format!("Could not read the pin result: {err}"),
+                });
+                self.show_grace = Instant::now() + Duration::from_millis(800);
+            }
+            Ok(windows_future::AsyncStatus::Started) => {
+                self.pin_request = Some(request);
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+            Ok(_) => {
+                self.pin_note = Some("Windows cancelled the pin request.".to_string());
+                self.show_grace = Instant::now() + Duration::from_millis(800);
+            }
+            Err(err) => {
+                self.pin_note = Some(format!("Could not check the pin request: {err}"));
+            }
+        }
+    }
+
     fn pump_store_apps(&mut self) {
         let received = match &self.store_rx {
             Some(rx) => match rx.try_recv() {
@@ -572,7 +622,10 @@ impl RostodApp {
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused {
             self.ever_focused = true;
-        } else if self.ever_focused && Instant::now() >= self.show_grace {
+        } else if self.ever_focused
+            && self.pin_request.is_none()
+            && Instant::now() >= self.show_grace
+        {
             self.hide(ctx);
         }
     }
@@ -2051,6 +2104,7 @@ impl RostodApp {
         let mut start_at_login = self.start_at_login;
         let mut expanded: Option<bool> = None;
         let mut sync_requested = false;
+        let mut pin_requested = false;
         let mut quit_requested = false;
         let mut close_requested = false;
         let mut inside = Rect::NOTHING;
@@ -2228,6 +2282,38 @@ impl RostodApp {
                                                         .color(theme.dim),
                                                 );
                                             }
+
+                                            pref_section(ui, &theme, &strong, "Taskbar", false);
+                                            pref_row(ui, &theme, "Taskbar icon", |ui| {
+                                                let waiting = self.pin_request.is_some();
+                                                let label = if waiting {
+                                                    "Waiting for Windows…"
+                                                } else {
+                                                    "Pin Rostod"
+                                                };
+                                                let pin = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new(label)
+                                                            .size(12.0)
+                                                            .color(theme.text),
+                                                    )
+                                                    .fill(theme.surface)
+                                                    .stroke(Stroke::new(1.0_f32, theme.border))
+                                                    .rounding(Rounding::same(6.0))
+                                                    .min_size(Vec2::new(0.0, 24.0)),
+                                                );
+                                                if pin.clicked() && !waiting {
+                                                    pin_requested = true;
+                                                }
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(self.pin_note.as_deref().unwrap_or(
+                                                    "Windows asks before adding the icon. It stays on the taskbar and opens this menu.",
+                                                ))
+                                                .size(10.5)
+                                                .color(theme.dim),
+                                            );
                                         }
                                         PrefPage::Themes => {
                                             themes_page(
@@ -2313,6 +2399,9 @@ impl RostodApp {
         }
         if sync_requested {
             self.start_sync(ctx);
+        }
+        if pin_requested {
+            self.request_pin();
         }
         if view != self.settings.view {
             self.set_view(view);
@@ -2449,6 +2538,7 @@ impl eframe::App for RostodApp {
             self._tray = tray::install(ctx.clone(), self.show_requested.clone(), self.theme.accent);
         }
         self.pump_hotkey(ctx);
+        self.pump_pin_request(ctx);
         self.refresh_theme(ctx, false);
         if !self.positioned {
             self.place(ctx);
