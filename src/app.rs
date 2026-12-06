@@ -15,7 +15,8 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use crate::apps::{self, AppEntry, Category};
+use crate::apps::{self, AppEntry, Category, Target};
+use crate::context;
 use crate::icons;
 use crate::monitors;
 use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ThemeMode, ViewMode};
@@ -437,12 +438,64 @@ fn tile_width(content_width: f32, cols: usize) -> f32 {
     }
 }
 
+/// A right-click menu choice that changes state or hands work to the shell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AppCommand {
+    Pin(bool),
+    MoveToFront,
+    OpenLocation,
+    RunAsAdmin,
+    AppSettings,
+    Uninstall,
+}
+
+/// The menu an app tile or row offers, in Start's order.
+fn app_menu(
+    ui: &mut egui::Ui,
+    entry: &AppEntry,
+    pinned: bool,
+    in_pins: bool,
+    can_remove: bool,
+) -> Option<AppCommand> {
+    let mut chosen = None;
+    if in_pins && ui.button("Move to front").clicked() {
+        chosen = Some(AppCommand::MoveToFront);
+    }
+    let label = if pinned {
+        "Unpin from Start"
+    } else {
+        "Pin to Start"
+    };
+    if ui.button(label).clicked() {
+        chosen = Some(AppCommand::Pin(!pinned));
+    }
+    if matches!(entry.target, Target::Shortcut(_)) {
+        ui.separator();
+        if ui.button("Run as administrator").clicked() {
+            chosen = Some(AppCommand::RunAsAdmin);
+        }
+        if ui.button("Open file location").clicked() {
+            chosen = Some(AppCommand::OpenLocation);
+        }
+    }
+    ui.separator();
+    if ui.button("App settings").clicked() {
+        chosen = Some(AppCommand::AppSettings);
+    }
+    if can_remove && ui.button("Uninstall").clicked() {
+        chosen = Some(AppCommand::Uninstall);
+    }
+    if chosen.is_some() {
+        ui.close_menu();
+    }
+    chosen
+}
+
 /// Interactions collected while drawing, applied after the panel closes.
 #[derive(Default)]
 struct Actions {
     view: Option<ViewMode>,
-    pin: Option<(String, bool)>,
-    move_front: Option<String>,
+    command: Option<(usize, AppCommand)>,
     toggle_pins: bool,
     open_letters: bool,
     launch: Option<usize>,
@@ -487,6 +540,9 @@ pub struct RostodApp {
     folders_expanded: HashSet<String>,
     settings: Settings,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
+    /// Registry uninstallers, scanned once in the background at startup.
+    uninstall_rx: Option<Receiver<context::Uninstallers>>,
+    uninstallers: context::Uninstallers,
     icons: HashMap<String, egui::TextureHandle>,
     egui_ctx: egui::Context,
     icon_tx: Sender<IconMessage>,
@@ -597,6 +653,8 @@ impl RostodApp {
             folders_expanded: HashSet::new(),
             settings,
             store_rx: Some(apps::spawn_uwp_lookup()),
+            uninstall_rx: Some(context::spawn_uninstall_scan()),
+            uninstallers: context::Uninstallers::new(),
             icons: HashMap::new(),
             egui_ctx: cc.egui_ctx.clone(),
             icon_tx,
@@ -669,6 +727,38 @@ impl RostodApp {
         self.selected = 0;
         self.scroll_to_selected = true;
         settings::save(&self.settings);
+    }
+
+    /// Carry out a command chosen from an app's right-click menu.
+    fn run_app_command(&mut self, index: usize, command: AppCommand) {
+        match command {
+            AppCommand::Pin(want) => {
+                let key = self.apps[index].key.clone();
+                let already = self.settings.is_pinned(&key);
+                if want && !already {
+                    self.pin_app(&key);
+                } else if !want && already {
+                    self.unpin_app(&key);
+                }
+            }
+            AppCommand::MoveToFront => {
+                let key = self.apps[index].key.clone();
+                self.settings.move_to_front(&key);
+                settings::save(&self.settings);
+            }
+            AppCommand::OpenLocation => {
+                let _ = context::open_location(&self.apps[index]);
+            }
+            AppCommand::RunAsAdmin => {
+                let _ = context::run_as_admin(&self.apps[index]);
+            }
+            AppCommand::AppSettings => {
+                let _ = context::app_settings();
+            }
+            AppCommand::Uninstall => {
+                let _ = context::uninstall(&self.apps[index], &self.uninstallers);
+            }
+        }
     }
 
     fn pin_app(&mut self, key: &str) {
@@ -755,6 +845,24 @@ impl RostodApp {
             self.store_rx = None;
             icons::spawn_loader(self.egui_ctx.clone(), list.clone(), self.icon_tx.clone());
             self.apps = apps::merge(std::mem::take(&mut self.apps), list);
+        }
+    }
+
+    fn pump_uninstallers(&mut self) {
+        let received = match &self.uninstall_rx {
+            Some(rx) => match rx.try_recv() {
+                Ok(found) => Some(found),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => {
+                    self.uninstall_rx = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some(found) = received {
+            self.uninstall_rx = None;
+            self.uninstallers = found;
         }
     }
 
@@ -1144,17 +1252,14 @@ impl RostodApp {
                                                 scrolled = true;
                                             }
 
-                                            let key = app.key.clone();
-                                            let is_pinned = pinned_set.contains(&key);
+                                            let is_pinned = pinned_set.contains(&app.key);
+                                            let can_remove =
+                                                context::uninstallable(app, &self.uninstallers);
                                             response.context_menu(|ui| {
-                                                let label = if is_pinned {
-                                                    "Unpin from Start"
-                                                } else {
-                                                    "Pin to Start"
-                                                };
-                                                if ui.button(label).clicked() {
-                                                    actions.pin = Some((key.clone(), !is_pinned));
-                                                    ui.close_menu();
+                                                if let Some(command) =
+                                                    app_menu(ui, app, is_pinned, false, can_remove)
+                                                {
+                                                    actions.command = Some((index, command));
                                                 }
                                             });
                                         }
@@ -1255,17 +1360,8 @@ impl RostodApp {
         if let Some(mode) = actions.view {
             self.set_view(mode);
         }
-        if let Some((key, pin)) = actions.pin {
-            let already = self.settings.is_pinned(&key);
-            if pin && !already {
-                self.pin_app(&key);
-            } else if !pin && already {
-                self.unpin_app(&key);
-            }
-        }
-        if let Some(key) = actions.move_front {
-            self.settings.move_to_front(&key);
-            settings::save(&self.settings);
+        if let Some((index, command)) = actions.command {
+            self.run_app_command(index, command);
         }
         if actions.toggle_pins {
             self.settings.pins_expanded = !self.settings.pins_expanded;
@@ -1424,19 +1520,13 @@ impl RostodApp {
                                     }
 
                                     let is_pinned = pinned_set.contains(&key);
+                                    let can_remove =
+                                        context::uninstallable(app, &self.uninstallers);
                                     response.context_menu(|ui| {
-                                        if ui.button("Move to front").clicked() {
-                                            actions.move_front = Some(key.clone());
-                                            ui.close_menu();
-                                        }
-                                        let label = if is_pinned {
-                                            "Unpin from Start"
-                                        } else {
-                                            "Pin to Start"
-                                        };
-                                        if ui.button(label).clicked() {
-                                            actions.pin = Some((key.clone(), !is_pinned));
-                                            ui.close_menu();
+                                        if let Some(command) =
+                                            app_menu(ui, app, is_pinned, true, can_remove)
+                                        {
+                                            actions.command = Some((index, command));
                                         }
                                     });
                                 }
@@ -1542,7 +1632,7 @@ impl RostodApp {
         let max_h = (screen.bottom() - origin.y - 24.0).clamp(160.0, 520.0);
 
         let mut launch: Option<usize> = None;
-        let mut unpin: Option<(String, bool)> = None;
+        let mut command_choice: Option<(usize, AppCommand)> = None;
         let mut inside = Rect::NOTHING;
 
         egui::Area::new(Id::new("rostod_folder"))
@@ -1588,17 +1678,14 @@ impl RostodApp {
                                             if response.clicked() {
                                                 launch = Some(index);
                                             }
-                                            let key = app.key.clone();
-                                            let pinned = self.settings.is_pinned(&key);
+                                            let pinned = self.settings.is_pinned(&app.key);
+                                            let can_remove =
+                                                context::uninstallable(app, &self.uninstallers);
                                             response.context_menu(|ui| {
-                                                let label = if pinned {
-                                                    "Unpin from Start"
-                                                } else {
-                                                    "Pin to Start"
-                                                };
-                                                if ui.button(label).clicked() {
-                                                    unpin = Some((key.clone(), !pinned));
-                                                    ui.close_menu();
+                                                if let Some(command) =
+                                                    app_menu(ui, app, pinned, false, can_remove)
+                                                {
+                                                    command_choice = Some((index, command));
                                                 }
                                             });
                                         }
@@ -1614,12 +1701,8 @@ impl RostodApp {
             self.open_folder = None;
             return;
         }
-        if let Some((key, pin)) = unpin {
-            if pin {
-                self.pin_app(&key);
-            } else {
-                self.unpin_app(&key);
-            }
+        if let Some((index, command)) = command_choice {
+            self.run_app_command(index, command);
             return;
         }
 
@@ -2139,6 +2222,7 @@ impl eframe::App for RostodApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.egui_ctx = ctx.clone();
         self.pump_store_apps();
+        self.pump_uninstallers();
         self.pump_icons();
         self.pump_sync();
         if !self.tray_tried {

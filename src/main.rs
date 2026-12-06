@@ -2,6 +2,7 @@
 
 mod app;
 mod apps;
+mod context;
 mod icons;
 mod monitors;
 mod settings;
