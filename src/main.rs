@@ -3,8 +3,12 @@
 mod app;
 mod apps;
 mod context;
+mod hotkey;
 mod icons;
+mod menu;
 mod monitors;
+mod plan;
+mod prefs;
 mod settings;
 mod single;
 mod startup;
