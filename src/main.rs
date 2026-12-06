@@ -95,6 +95,9 @@ fn main() -> eframe::Result<()> {
     let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
 
     let show_requested = Arc::new(AtomicBool::new(false));
+    // Must run before eframe creates the window, so the window and Start
+    // entry share one AppUserModelID and Windows can match them when pinning.
+    taskbar::set_process_app_id();
     let theme = theme::Theme::load();
 
     let options = eframe::NativeOptions {
