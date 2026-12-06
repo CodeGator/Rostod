@@ -22,9 +22,24 @@ const SOURCE: (&str, &str) = (
 const MIT: &str = include_str!("../../../LICENSE");
 /// Who made Rostod: the list the Contributors tab shows.
 const CONTRIBUTORS: &str = include_str!("../../../CONTRIBUTORS.md");
+/// CodeGator's portrait, drawn on the Application tab.
+const PORTRAIT: &[u8] = include_bytes!("../../../assets/codegator-portrait.png");
+/// How large the portrait is drawn, and how many pixels are kept for it.
+const PORTRAIT_SIZE: f32 = 128.0;
+const PORTRAIT_TEX: f32 = 256.0;
 
 // The generated `Component` struct, `TEXTS` and `COMPONENTS`.
 include!(concat!(env!("OUT_DIR"), "/components.rs"));
+
+/// The portrait, decoded the first time the Application tab is drawn.
+#[derive(Default)]
+enum Portrait {
+    #[default]
+    Pending,
+    Ready(egui::TextureHandle),
+    /// The image could not be read; the tab shows without it.
+    Missing,
+}
 
 #[derive(Default)]
 pub(crate) struct AboutState {
@@ -32,6 +47,7 @@ pub(crate) struct AboutState {
     tab: usize,
     sel: usize,
     filter: String,
+    portrait: Portrait,
 }
 
 /// Draw the About window; false once it has been closed.
@@ -51,7 +67,7 @@ pub(crate) fn about_window(ctx: &egui::Context, theme: &Theme, state: &mut About
             ui.add_space(4.0);
             let height = ui.available_height();
             match state.tab {
-                0 => application_tab(ui, theme, height),
+                0 => application_tab(ui, theme, height, state),
                 1 => contributors_tab(ui, theme, height),
                 2 => license_tab(ui, theme, height),
                 _ => open_source_tab(ui, theme, state, height),
@@ -107,16 +123,24 @@ fn tabs(ui: &mut egui::Ui, theme: &Theme, state: &mut AboutState) {
     });
 }
 
-/// The Application tab: icon, name, version, where the source lives, and what
-/// the app is.
-fn application_tab(ui: &mut egui::Ui, theme: &Theme, height: f32) {
+/// The Application tab: portrait, name, version, where the source lives, and
+/// what the app is.
+fn application_tab(ui: &mut egui::Ui, theme: &Theme, height: f32, state: &mut AboutState) {
     let strong = FontFamily::Name("strong".into());
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), height),
         Layout::top_down(Align::Center),
         |ui| {
             ui.add_space(18.0);
-            app_icon(ui, theme, 84.0);
+            if let Some(portrait) = portrait(ui.ctx(), state) {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(PORTRAIT_SIZE), Sense::hover());
+                ui.painter().image(
+                    portrait,
+                    rect,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Rostod")
@@ -149,20 +173,99 @@ fn application_tab(ui: &mut egui::Ui, theme: &Theme, height: f32) {
     );
 }
 
-/// Rostod's icon at any size: the accent tile with four white squares, drawn
-/// the same way [`rostod_windows::icon`] draws the real one.
-fn app_icon(ui: &mut egui::Ui, theme: &Theme, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let scale = size / 32.0;
-    let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(7.0 * scale), theme.accent);
-    for (x, y) in [(9.0, 9.0), (19.0, 9.0), (9.0, 19.0), (19.0, 19.0)] {
-        painter.rect_filled(
-            egui::Rect::from_min_size(rect.min + Vec2::new(x, y) * scale, Vec2::splat(4.0 * scale)),
-            Rounding::ZERO,
-            Color32::WHITE,
-        );
+/// The portrait as a texture: decoded on the first draw, then kept.
+fn portrait(ctx: &egui::Context, state: &mut AboutState) -> Option<egui::TextureId> {
+    if let Portrait::Pending = state.portrait {
+        state.portrait = match portrait_pixels() {
+            Some(pixels) => Portrait::Ready(ctx.load_texture(
+                "codegator-portrait",
+                pixels,
+                egui::TextureOptions::LINEAR,
+            )),
+            None => Portrait::Missing,
+        };
     }
+    match &state.portrait {
+        Portrait::Ready(texture) => Some(texture.id()),
+        _ => None,
+    }
+}
+
+/// The embedded PNG as pixels, reduced by a whole factor so it stays sharp at
+/// the size it is drawn, and rounded at the corners so it sits on the panel
+/// like a tile rather than a white square.
+fn portrait_pixels() -> Option<egui::ColorImage> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(PORTRAIT));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buffer).ok()?;
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let bytes = &buffer[..frame.line_size * height];
+    let color = frame.color_type;
+
+    let factor = ((width as f32 / PORTRAIT_TEX).round() as usize).max(1);
+    let (out_width, out_height) = (width / factor, height / factor);
+    let mut pixels = vec![Color32::TRANSPARENT; out_width * out_height];
+    let radius = out_width.min(out_height) as f32 / 8.0;
+    for y in 0..out_height {
+        for x in 0..out_width {
+            // Average each block of source pixels, so the reduction is smooth.
+            let mut sum = [0u32; 4];
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let at = (y * factor + dy) * width + x * factor + dx;
+                    let rgba = sample(bytes, color, at);
+                    for (total, channel) in sum.iter_mut().zip(rgba) {
+                        *total += u32::from(channel);
+                    }
+                }
+            }
+            let count = (factor * factor) as u32;
+            let [r, g, b, a] = sum.map(|total| (total / count) as u8);
+            let cover = corner_coverage(x, y, out_width, out_height, radius);
+            pixels[y * out_width + x] =
+                Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * cover) as u8);
+        }
+    }
+    Some(egui::ColorImage {
+        size: [out_width, out_height],
+        pixels,
+    })
+}
+
+/// One source pixel as RGBA, whatever the PNG stores.
+fn sample(bytes: &[u8], color: png::ColorType, at: usize) -> [u8; 4] {
+    match color {
+        png::ColorType::Grayscale => {
+            let grey = bytes[at];
+            [grey, grey, grey, 255]
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let grey = bytes[at * 2];
+            [grey, grey, grey, bytes[at * 2 + 1]]
+        }
+        png::ColorType::Rgb => [bytes[at * 3], bytes[at * 3 + 1], bytes[at * 3 + 2], 255],
+        png::ColorType::Rgba => [
+            bytes[at * 4],
+            bytes[at * 4 + 1],
+            bytes[at * 4 + 2],
+            bytes[at * 4 + 3],
+        ],
+        // `EXPAND` has already turned a palette into colour.
+        png::ColorType::Indexed => [0, 0, 0, 0],
+    }
+}
+
+/// How much of a pixel is inside a rounded rectangle: 1 well inside, 0 at the
+/// cut corners, and in between along the edge so it reads as smooth.
+fn corner_coverage(x: usize, y: usize, width: usize, height: usize, radius: f32) -> f32 {
+    let (half_width, half_height) = (width as f32 / 2.0, height as f32 / 2.0);
+    let qx = (x as f32 + 0.5 - half_width).abs() - (half_width - radius);
+    let qy = (y as f32 + 0.5 - half_height).abs() - (half_height - radius);
+    let distance =
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - radius;
+    (0.5 - distance).clamp(0.0, 1.0)
 }
 
 /// Someone credited: the name, a link for it or for a handle beside it, and
@@ -556,6 +659,21 @@ mod tests {
                 component.name
             );
         }
+    }
+
+    #[test]
+    fn the_portrait_is_built_in_square_and_rounded() {
+        let image = super::portrait_pixels().expect("the portrait decodes");
+        let [width, height] = image.size;
+        assert_eq!(width, height);
+        assert!(
+            width >= super::PORTRAIT_SIZE as usize,
+            "{width} px is too few"
+        );
+        // The cut corners are see-through; the middle is solid.
+        assert_eq!(image.pixels[0].a(), 0);
+        assert_eq!(image.pixels[width - 1].a(), 0);
+        assert_eq!(image.pixels[(height / 2) * width + width / 2].a(), 255);
     }
 
     #[test]

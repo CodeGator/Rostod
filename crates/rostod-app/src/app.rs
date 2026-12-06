@@ -176,7 +176,7 @@ impl RostodApp {
 
         // Windows will not pin an app it cannot find in Start, so keep a
         // per-user entry pointing at this copy before the pin is requested.
-        let pin_note = taskbar::ensure_start_entry(theme.accent).err();
+        let pin_note = taskbar::ensure_start_entry().err();
 
         // Settings first: the saved summon shortcut is registered below.
         //
@@ -1141,17 +1141,15 @@ impl RostodApp {
                 }
 
                 ui.horizontal(|ui| {
-                    let left = format!("Rostod  ·  {} apps", self.apps.len());
-                    ui.label(RichText::new(left).size(11.0).color(theme.dim));
-                    ui.add_space(14.0);
-                    let hint = if self.tabs.drag.is_some() {
-                        "release on a tab to add this app"
-                    } else if self.tabs.active.is_some() {
-                        "click opens  ·  right-click for options"
-                    } else {
-                        "arrows move  ·  enter opens  ·  right-click pins"
-                    };
-                    ui.label(RichText::new(hint).size(11.0).color(theme.dim));
+                    ui.label(RichText::new("Rostod").size(11.0).color(theme.dim));
+                    if self.tabs.drag.is_some() {
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new("release on a tab to add this app")
+                                .size(11.0)
+                                .color(theme.dim),
+                        );
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let gear = gear_button(ui, &theme, self.preferences_open, 16.0);
                         if gear.clicked() {
@@ -1231,6 +1229,8 @@ impl RostodApp {
         let mut create = false;
         let dragging = self.tabs.drag.is_some();
         let released = ui.input(|input| input.pointer.any_released());
+        let mut moving = self.tabs.moving;
+        let mut move_to: Option<usize> = None;
 
         ui.horizontal(|ui| {
             if tab_pill(ui, theme, "Start", self.tabs.active.is_none(), false).clicked() {
@@ -1242,6 +1242,8 @@ impl RostodApp {
                 .id_salt("rostod_tab_strip")
                 .max_width(room)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                // Dragging a pill rearranges tabs; it must not scroll the strip.
+                .drag_to_scroll(false)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1255,6 +1257,28 @@ impl RostodApp {
                                     drop_on = Some(index);
                                 }
                                 continue;
+                            }
+                            // Press and drag one pill over another to move it.
+                            if moving.is_none() && response.drag_started() {
+                                moving = Some(index);
+                            }
+                            if moving == Some(index) {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    Rounding::same(11.0),
+                                    Stroke::new(1.5_f32, theme.accent),
+                                );
+                            } else if moving.is_some() && response.contains_pointer() {
+                                // Show the slot the tab would take.
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    Rounding::same(11.0),
+                                    Stroke::new(1.0_f32, theme.accent.gamma_multiply(0.55)),
+                                );
+                                if released {
+                                    move_to = Some(index);
+                                }
                             }
                             if response.clicked() {
                                 switch = Some(Some(index));
@@ -1291,6 +1315,15 @@ impl RostodApp {
             // give up whenever the mouse is no longer held down.
             self.tabs.drag = None;
         }
+
+        if let (Some(from), Some(to)) = (moving, move_to) {
+            self.tabs.move_tab(&mut self.settings, from, to);
+        }
+        self.tabs.moving = if released || !ui.input(|input| input.pointer.any_down()) {
+            None
+        } else {
+            moving
+        };
 
         if let Some((target, mut text)) = self.tabs.editor.take() {
             let mut commit = false;
@@ -2199,6 +2232,9 @@ impl RostodApp {
                             ui.add_space(8.0);
                             ui.vertical(|ui| {
                                 ui.set_width(content_w);
+                                // Hold the pane open at one height so switching pages
+                                // does not resize (and shift) the whole panel.
+                                ui.set_min_height(body_h);
                                 egui::ScrollArea::vertical()
                                     .max_height(body_h)
                                     .auto_shrink([false, true])
@@ -2225,19 +2261,41 @@ impl RostodApp {
                                                         }
                                                     });
                                             });
-                                            ui.add_space(8.0);
 
+                                            pref_section(ui, &theme, &strong, "Pins", false);
                                             let mut show_all = self.settings.pins_expanded;
-                                            if ui
-                                                .checkbox(
-                                                    &mut show_all,
-                                                    RichText::new("Show all pins by default")
-                                                        .size(12.0)
-                                                        .color(theme.text),
-                                                )
-                                                .changed()
-                                            {
-                                                expanded = Some(show_all);
+                                            pref_row(ui, &theme, "Show all pins by default", |ui| {
+                                                if ui
+                                                    .checkbox(&mut show_all, RichText::new(""))
+                                                    .changed()
+                                                {
+                                                    expanded = Some(show_all);
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            pref_row(ui, &theme, "Windows Start list", |ui| {
+                                                let sync = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new("Sync from Start")
+                                                            .size(12.0)
+                                                            .color(theme.text),
+                                                    )
+                                                    .fill(theme.surface)
+                                                    .stroke(Stroke::new(1.0_f32, theme.border))
+                                                    .rounding(Rounding::same(6.0))
+                                                    .min_size(Vec2::new(0.0, 24.0)),
+                                                );
+                                                if sync.clicked() {
+                                                    sync_requested = true;
+                                                }
+                                            });
+                                            if let Some(status) = &self.sync_status {
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(status)
+                                                        .size(11.0)
+                                                        .color(theme.dim),
+                                                );
                                             }
 
                                             pref_section(ui, &theme, &strong, "Placement", false);
@@ -2287,38 +2345,6 @@ impl RostodApp {
                                                         }
                                                     });
                                             });
-
-                                            pref_section(
-                                                ui,
-                                                &theme,
-                                                &strong,
-                                                "Windows Start",
-                                                false,
-                                            );
-                                            pref_row(ui, &theme, "Pinned list", |ui| {
-                                                let sync = ui.add(
-                                                    egui::Button::new(
-                                                        RichText::new("Sync from Start")
-                                                            .size(12.0)
-                                                            .color(theme.text),
-                                                    )
-                                                    .fill(theme.surface)
-                                                    .stroke(Stroke::new(1.0_f32, theme.border))
-                                                    .rounding(Rounding::same(6.0))
-                                                    .min_size(Vec2::new(0.0, 24.0)),
-                                                );
-                                                if sync.clicked() {
-                                                    sync_requested = true;
-                                                }
-                                            });
-                                            if let Some(status) = &self.sync_status {
-                                                ui.add_space(4.0);
-                                                ui.label(
-                                                    RichText::new(status)
-                                                        .size(11.0)
-                                                        .color(theme.dim),
-                                                );
-                                            }
 
                                             pref_section(ui, &theme, &strong, "Taskbar", false);
                                             pref_row(ui, &theme, "Taskbar icon", |ui| {
@@ -2572,7 +2598,7 @@ impl eframe::App for RostodApp {
         self.pump_sync();
         if !self.tray_tried {
             self.tray_tried = true;
-            self._tray = tray::install(ctx.clone(), self.show_requested.clone(), self.theme.accent);
+            self._tray = tray::install(ctx.clone(), self.show_requested.clone());
         }
         self.pump_hotkey(ctx);
         self.pump_pin_request(ctx);
@@ -3021,7 +3047,7 @@ fn tab_pill(
     // While an app is carried, each pill grows a plus so it reads as a target.
     let extra = if dropping { 12.0 } else { 0.0 };
     let size = Vec2::new(galley.size().x + 22.0 + extra, 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let rounding = Rounding::same(11.0);
     let target = dropping && response.contains_pointer();
     if active {

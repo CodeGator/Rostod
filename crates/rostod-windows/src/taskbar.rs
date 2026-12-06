@@ -8,7 +8,6 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::Color32;
 use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
@@ -37,7 +36,7 @@ pub fn set_process_app_id() {
 /// Create or refresh the per-user Start entry that pinning needs. An
 /// installed copy leaves this to its installer, which owns an all-users entry
 /// with the same AppUserModelID.
-pub fn ensure_start_entry(accent: Color32) -> Result<(), String> {
+pub fn ensure_start_entry() -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("Could not find Rostod's own path: {err}"))?;
     let Some(appdata) = std::env::var_os("APPDATA") else {
@@ -62,8 +61,7 @@ pub fn ensure_start_entry(accent: Color32) -> Result<(), String> {
     }
 
     let icon = appdata.join(r"Rostod\rostod.ico");
-    crate::icon::write_ico(&icon, accent)
-        .map_err(|err| format!("Could not write Rostod's icon: {err}"))?;
+    crate::icon::write_ico(&icon).map_err(|err| format!("Could not write Rostod's icon: {err}"))?;
 
     let exe_w = wide(exe.as_os_str());
     let workdir = exe.parent().unwrap_or(Path::new("."));

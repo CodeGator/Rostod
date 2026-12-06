@@ -25,6 +25,8 @@ pub struct TabView {
     pub drag: Option<String>,
     /// The pill under the pointer while an app is being dragged.
     pub drag_hover: Option<usize>,
+    /// The tab being dragged along the strip to change its place.
+    pub moving: Option<usize>,
 }
 
 impl Default for TabView {
@@ -37,6 +39,7 @@ impl Default for TabView {
             picker_opened: Instant::now(),
             drag: None,
             drag_hover: None,
+            moving: None,
         }
     }
 }
@@ -118,6 +121,31 @@ impl TabView {
         settings::save(settings);
     }
 
+    /// Drag one tab onto another: the moved tab takes the target's place and
+    /// the open tab follows its name. Returns true when the order changed.
+    pub fn move_tab(&mut self, settings: &mut Settings, from: usize, to: usize) -> bool {
+        let count = settings.tabs.len();
+        if from >= count || to >= count || from == to {
+            return false;
+        }
+        let tab = settings.tabs.remove(from);
+        settings.tabs.insert(to, tab);
+        self.active = self.active.map(|active| {
+            if active == from {
+                to
+            } else if from < to && active > from && active <= to {
+                active - 1
+            } else if from > to && active >= to && active < from {
+                active + 1
+            } else {
+                active
+            }
+        });
+        self.moving = None;
+        settings::save(settings);
+        true
+    }
+
     /// Drop an app on a tab. Returns true when the app was not already there.
     pub fn add_app(&mut self, settings: &mut Settings, index: usize, key: &str) -> bool {
         let added = settings.tab_add_app(index, key);
@@ -134,6 +162,7 @@ impl TabView {
         self.editor = None;
         self.drag = None;
         self.drag_hover = None;
+        self.moving = None;
     }
 }
 
@@ -242,6 +271,43 @@ mod tests {
 
         assert!(settings.tabs.is_empty());
         assert_eq!(view.active, None);
+    }
+
+    #[test]
+    fn dragging_a_tab_right_moves_it_and_follows_the_open_tab() {
+        let mut settings = settings_with(&[("Dev", &[]), ("Games", &[]), ("Media", &[])]);
+        let mut view = TabView::default();
+        view.activate(Some(0), 3);
+
+        assert!(view.move_tab(&mut settings, 0, 2));
+
+        let names: Vec<&str> = settings.tabs.iter().map(|tab| tab.name.as_str()).collect();
+        assert_eq!(names, vec!["Games", "Media", "Dev"]);
+        assert_eq!(view.active, Some(2));
+        assert!(view.moving.is_none());
+    }
+
+    #[test]
+    fn dragging_a_tab_left_keeps_the_open_tab_on_its_name() {
+        let mut settings = settings_with(&[("Dev", &[]), ("Games", &[]), ("Media", &[])]);
+        let mut view = TabView::default();
+        view.activate(Some(1), 3);
+
+        assert!(view.move_tab(&mut settings, 2, 0));
+
+        let names: Vec<&str> = settings.tabs.iter().map(|tab| tab.name.as_str()).collect();
+        assert_eq!(names, vec!["Media", "Dev", "Games"]);
+        assert_eq!(view.active, Some(2));
+    }
+
+    #[test]
+    fn moving_a_tab_onto_itself_or_past_the_end_does_nothing() {
+        let mut settings = settings_with(&[("Dev", &[]), ("Games", &[])]);
+        let mut view = TabView::default();
+
+        assert!(!view.move_tab(&mut settings, 1, 1));
+        assert!(!view.move_tab(&mut settings, 0, 5));
+        assert_eq!(settings.tabs.len(), 2);
     }
 
     #[test]

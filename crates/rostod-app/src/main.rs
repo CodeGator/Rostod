@@ -87,7 +87,6 @@ fn main() -> eframe::Result<()> {
     // Must run before eframe creates the window, so the window and Start
     // entry share one AppUserModelID and Windows can match them when pinning.
     taskbar::set_process_app_id();
-    let theme = theme::Theme::load();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -99,7 +98,7 @@ fn main() -> eframe::Result<()> {
             .with_taskbar(false)
             .with_always_on_top()
             .with_icon(Arc::new(egui::IconData {
-                rgba: icon::rgba(theme.accent),
+                rgba: icon::rgba(),
                 width: 32,
                 height: 32,
             })),

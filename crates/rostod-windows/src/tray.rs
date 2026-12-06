@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{Color32, Context, ViewportCommand};
+use eframe::egui::{Context, ViewportCommand};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -15,13 +15,13 @@ pub struct Tray {
     _icon: TrayIcon,
 }
 
-pub fn install(ctx: Context, show_requested: Arc<AtomicBool>, accent: Color32) -> Option<Tray> {
+pub fn install(ctx: Context, show_requested: Arc<AtomicBool>) -> Option<Tray> {
     let menu = Menu::new();
     let open = MenuItem::new("Open Rostod", true, None);
     let quit = MenuItem::new("Quit Rostod", true, None);
     menu.append_items(&[&open, &quit]).ok()?;
 
-    let icon = Icon::from_rgba(crate::icon::rgba(accent), 32, 32).ok()?;
+    let icon = Icon::from_rgba(crate::icon::rgba(), 32, 32).ok()?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -66,8 +66,12 @@ pub fn install(ctx: Context, show_requested: Arc<AtomicBool>, accent: Color32) -
                         single::raise_primary_window();
                         ctx.request_repaint();
                     } else if event.id.0 == quit_id {
+                        // The window is usually hidden, and a hidden window runs no
+                        // frames to act on a queued close. Queue it first, then show
+                        // the window so the frame loop resumes and honours it.
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                         ctx.request_repaint();
+                        single::raise_primary_window();
                     }
                 }
                 Err(_) => continue,

@@ -16,4 +16,5 @@ rostod-windows.workspace = true
 eframe.workspace = true
 egui.workspace = true
 global-hotkey.workspace = true
+png.workspace = true
 windows-future.workspace = true

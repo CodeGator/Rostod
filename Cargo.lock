@@ -2113,6 +2113,7 @@ dependencies = [
  "eframe",
  "egui",
  "global-hotkey",
+ "png",
  "rostod-core",
  "rostod-windows",
  "windows-future",

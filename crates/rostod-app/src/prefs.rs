@@ -122,16 +122,6 @@ pub(crate) fn startup_page(
     pref_row(ui, theme, "Launch at sign-in", |ui| {
         ui.checkbox(on, RichText::new(""));
     });
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(if *on {
-            "Rostod waits in the tray; press the shortcut to open it."
-        } else {
-            "Rostod opens only when you start it yourself."
-        })
-        .size(10.5)
-        .color(theme.dim),
-    );
     if let Some(note) = note {
         ui.add_space(4.0);
         ui.label(RichText::new(note).size(10.5).color(theme.dim));
