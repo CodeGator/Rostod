@@ -81,12 +81,7 @@ pub fn resolve(all: &[Monitor], choice: &MonitorChoice) -> Option<Monitor> {
 
 /// Logical top-left for a window of `size` sitting on one edge of the work
 /// area. `Floating` keeps the old position: centred, a sixth of the way down.
-pub fn anchor_pos(
-    work: &WorkArea,
-    scale: f32,
-    size: (f32, f32),
-    anchor: Anchor,
-) -> (f32, f32) {
+pub fn anchor_pos(work: &WorkArea, scale: f32, size: (f32, f32), anchor: Anchor) -> (f32, f32) {
     let scale = if scale > 0.1 { scale } else { 1.0 };
     let (w, h) = size;
     let left = work.x as f32 / scale;
@@ -183,23 +178,11 @@ mod tests {
     fn each_edge_hugs_its_side() {
         let work = primary();
 
-        assert_eq!(
-            anchor_pos(&work, 1.0, SIZE, Anchor::Left),
-            (12.0, 220.0)
-        );
-        assert_eq!(
-            anchor_pos(&work, 1.0, SIZE, Anchor::Right),
-            (1148.0, 220.0)
-        );
+        assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Left), (12.0, 220.0));
+        assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Right), (1148.0, 220.0));
         assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Top), (580.0, 12.0));
-        assert_eq!(
-            anchor_pos(&work, 1.0, SIZE, Anchor::Bottom),
-            (580.0, 428.0)
-        );
-        assert_eq!(
-            anchor_pos(&work, 1.0, SIZE, Anchor::Center),
-            (580.0, 166.4)
-        );
+        assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Bottom), (580.0, 428.0));
+        assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Center), (580.0, 166.4));
     }
 
     #[test]

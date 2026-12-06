@@ -18,7 +18,9 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use crate::apps::{self, AppEntry};
 use crate::context;
 use crate::hotkey::{hotkey_from_text, pretty_hotkey, register_hotkey};
+use crate::icons;
 use crate::menu::{app_menu, AppCommand};
+use crate::monitors;
 use crate::plan::{
     DropTarget, Header, Item, PinCell, Plan, Row, CARD_H, GAP, INDENT, LIST_H, PIN_COLS, PIN_GAP,
     PIN_GUTTER, PIN_H, PIN_ROWS,
@@ -27,12 +29,11 @@ use crate::prefs::{
     close_button, gear_button, keys_page, nav_item, pref_row, pref_section, startup_page,
     themes_page, PrefPage,
 };
-use crate::icons;
-use crate::monitors;
 use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ViewMode};
 use crate::single;
 use crate::startup;
 use crate::sync;
+use crate::tabs::TabView;
 use crate::theme::Theme;
 use crate::tray;
 
@@ -113,18 +114,8 @@ pub struct RostodApp {
     start_hidden: bool,
     folders_expanded: HashSet<String>,
     settings: Settings,
-    /// The tab being shown, or `None` for Start itself.
-    active_tab: Option<usize>,
-    /// A tab name being typed, with the tab it renames (`None` to create).
-    tab_editor: Option<(Option<usize>, String)>,
-    /// The tab whose Add apps list is open, anchored below its button.
-    tab_picker: Option<(usize, egui::Pos2)>,
-    tab_picker_query: String,
-    tab_picker_opened: Instant,
-    /// An app key being dragged from Start toward a tab pill.
-    drag_tab: Option<String>,
-    /// The tab pill under the pointer while an app is being dragged.
-    drag_hover_tab: Option<usize>,
+    /// Which tab is open, and the strip's editor, picker and drag.
+    tabs: TabView,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
     /// Store apps, kept so a shortcut rescan can be merged with them.
     uwp: Vec<AppEntry>,
@@ -136,6 +127,9 @@ pub struct RostodApp {
     /// Registry uninstallers, scanned once in the background at startup.
     uninstall_rx: Option<Receiver<context::Uninstallers>>,
     uninstallers: context::Uninstallers,
+    /// Keys of apps that offer Uninstall, so tiles never rescan the registry
+    /// every frame.
+    uninstallable_keys: HashSet<String>,
     icons: HashMap<String, egui::TextureHandle>,
     egui_ctx: egui::Context,
     icon_tx: Sender<IconMessage>,
@@ -249,13 +243,7 @@ impl RostodApp {
             start_hidden,
             folders_expanded: HashSet::new(),
             settings,
-            active_tab: None,
-            tab_editor: None,
-            tab_picker: None,
-            tab_picker_query: String::new(),
-            tab_picker_opened: Instant::now(),
-            drag_tab: None,
-            drag_hover_tab: None,
+            tabs: TabView::default(),
             store_rx: Some(apps::spawn_uwp_lookup()),
             uwp: Vec::new(),
             rescan_rx: None,
@@ -263,6 +251,7 @@ impl RostodApp {
             last_watch: Instant::now(),
             uninstall_rx: Some(context::spawn_uninstall_scan()),
             uninstallers: context::Uninstallers::new(),
+            uninstallable_keys: HashSet::new(),
             icons: HashMap::new(),
             egui_ctx: cc.egui_ctx.clone(),
             icon_tx,
@@ -290,7 +279,9 @@ impl RostodApp {
             .apps
             .iter()
             .enumerate()
-            .filter_map(|(index, app)| apps::fuzzy_score(&app.name, query).map(|s| (s, index)))
+            .filter_map(|(index, app)| {
+                apps::fuzzy_score(&app.name_lower, query).map(|s| (s, index))
+            })
             .collect();
         scored.sort_by(|a, b| {
             b.0.partial_cmp(&a.0)
@@ -354,17 +345,15 @@ impl RostodApp {
                 self.settings.move_to_front(&key);
                 settings::save(&self.settings);
             }
-            AppCommand::AddToTab(name) => {
+            AppCommand::AddToTab(tab) => {
                 let key = self.apps[index].key.clone();
-                if let Some(tab) = self.settings.tabs.iter().position(|tab| tab.name == name) {
-                    if self.settings.tab_add_app(tab, &key) {
-                        settings::save(&self.settings);
-                    }
+                if self.settings.tab_add_app(tab, &key) {
+                    settings::save(&self.settings);
                 }
             }
             AppCommand::RemoveFromTab => {
                 let key = self.apps[index].key.clone();
-                if let Some(tab) = self.active_tab {
+                if let Some(tab) = self.tabs.active {
                     self.settings.tab_remove_app(tab, &key);
                     settings::save(&self.settings);
                 }
@@ -429,6 +418,7 @@ impl RostodApp {
         self.open_folder = None;
         self.view_menu_open = false;
         self.preferences_open = false;
+        self.tabs.clear();
         self.ever_focused = false;
     }
 
@@ -444,6 +434,10 @@ impl RostodApp {
             self.open_folder = None;
             self.view_menu_open = false;
             self.preferences_open = false;
+            self.tabs.picker = None;
+            self.tabs.editor = None;
+            self.tabs.drag = None;
+            self.tabs.drag_hover = None;
             self.focus_search = true;
             self.show_grace = Instant::now() + Duration::from_millis(600);
             // Look for newly installed apps straight away, not after a tick.
@@ -471,6 +465,7 @@ impl RostodApp {
             icons::spawn_loader(self.egui_ctx.clone(), list.clone(), self.icon_tx.clone());
             self.uwp = list.clone();
             self.apps = apps::merge(std::mem::take(&mut self.apps), list);
+            self.refresh_uninstallable();
         }
     }
 
@@ -518,6 +513,7 @@ impl RostodApp {
             .collect();
         icons::spawn_loader(self.egui_ctx.clone(), missing, self.icon_tx.clone());
         self.apps = fresh;
+        self.refresh_uninstallable();
         self.selected = self.selected.min(self.apps.len().saturating_sub(1));
     }
 
@@ -536,7 +532,18 @@ impl RostodApp {
         if let Some(found) = received {
             self.uninstall_rx = None;
             self.uninstallers = found;
+            self.refresh_uninstallable();
         }
+    }
+
+    /// Which apps offer Uninstall; recomputed only when the inputs change.
+    fn refresh_uninstallable(&mut self) {
+        self.uninstallable_keys = self
+            .apps
+            .iter()
+            .filter(|app| context::uninstallable(app, &self.uninstallers))
+            .map(|app| app.key.clone())
+            .collect();
     }
 
     fn pump_icons(&mut self) {
@@ -576,7 +583,8 @@ impl RostodApp {
             return;
         }
         self.last_theme_check = Instant::now();
-        let fresh = Theme::load().with_overrides(self.settings.theme.dark(), self.accent_override());
+        let fresh =
+            Theme::load().with_overrides(self.settings.theme.dark(), self.accent_override());
         if fresh != self.theme {
             self.theme = fresh;
             self.theme.apply(ctx);
@@ -594,18 +602,22 @@ impl RostodApp {
             return;
         }
         // A tab name being typed owns the keyboard; Escape cancels it there.
-        if self.tab_editor.is_some() {
+        if self.tabs.editor.is_some() {
             return;
         }
         // The Add apps list swallows Escape rather than closing the panel.
-        if self.tab_picker.is_some() {
+        if self.tabs.picker.is_some() {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.tab_picker = None;
+                self.tabs.picker = None;
             }
             return;
         }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Tab)) {
-            let step = if ctx.input(|i| i.modifiers.shift) { -1 } else { 1 };
+            let step = if ctx.input(|i| i.modifiers.shift) {
+                -1
+            } else {
+                1
+            };
             self.cycle_tab(step);
         }
         let count = plan.len();
@@ -625,7 +637,7 @@ impl RostodApp {
         }
 
         // A tab has no list or grid to move through.
-        if self.active_tab.is_some() {
+        if self.tabs.active.is_some() {
             return;
         }
 
@@ -689,9 +701,7 @@ impl RostodApp {
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             match plan.item_at(self.selected) {
-                Some(Item::App(index)) => {
-                    self.pending_launch = Some(self.apps[*index].key.clone())
-                }
+                Some(Item::App(index)) => self.pending_launch = Some(self.apps[*index].key.clone()),
                 Some(Item::Folder { name, .. }) => {
                     let name = name.clone();
                     self.toggle_folder(name);
@@ -721,7 +731,6 @@ impl RostodApp {
             .iter()
             .map(|app| self.icons.get(&app.key).cloned())
             .collect();
-        let pinned_set: HashSet<String> = self.settings.pinned_keys().into_iter().collect();
         let mut actions = Actions::default();
 
         egui::CentralPanel::default()
@@ -739,238 +748,239 @@ impl RostodApp {
                 self.draw_tab_strip(ui, &theme);
                 ui.add_space(10.0);
 
-                if let Some(index) = self.active_tab {
+                if let Some(index) = self.tabs.active {
                     self.draw_tab_page(ui, index, footer_h, &theme);
                 } else {
-                // Windows' pill-shaped search field, complete with a
-                // magnifier drawn at the left.
-                let search = egui::Frame::none()
-                    .fill(theme.surface)
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(Margin::symmetric(16.0, 9.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                            let center = icon_rect.center();
-                            let stroke = Stroke::new(1.4_f32, theme.dim);
-                            ui.painter().circle_stroke(
-                                egui::pos2(center.x - 1.0, center.y - 1.0),
-                                5.0,
-                                stroke,
-                            );
-                            ui.painter().line_segment(
-                                [
-                                    egui::pos2(center.x + 3.0, center.y + 3.0),
-                                    egui::pos2(center.x + 6.5, center.y + 6.5),
-                                ],
-                                stroke,
-                            );
-                            ui.add_space(6.0);
-                            let response = ui.add_sized(
-                                [ui.available_width(), 20.0],
-                                egui::TextEdit::singleline(&mut self.query)
-                                    .frame(false)
-                                    .hint_text(RichText::new("Search apps").color(theme.dim))
-                                    .font(FontId::proportional(13.5))
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if self.focus_search {
-                                response.request_focus();
-                                self.focus_search = false;
-                            }
-                            response
-                        })
-                        .inner
-                    });
-                self.search_focused = search.inner.has_focus();
-
-                ui.add_space(12.0);
-                let strong = FontFamily::Name("strong".into());
-
-                // The Pinned block is fixed; only the All section below it
-                // scrolls.
-                let pinned_items: usize = plan.rows[..plan.pinned_rows]
-                    .iter()
-                    .map(|row| row.items.len())
-                    .sum();
-                self.draw_pinned_block(
-                    ui,
-                    &plan.rows[..plan.pinned_rows],
-                    plan.pinned_total,
-                    &pinned_set,
-                    &mut actions,
-                );
-                if plan.pinned_rows > 0 {
-                    ui.add_space(PIN_GUTTER);
-                }
-
-                // The All header and the view picker, like Start's "All" and
-                // "View: Category" row.
-                ui.horizontal(|ui| {
-                    let heading = if self.query.trim().is_empty() {
-                        "All".to_string()
-                    } else {
-                        format!("{} results", plan.len())
-                    };
-                    ui.label(
-                        RichText::new(heading)
-                            .font(FontId::new(15.0, strong.clone()))
-                            .color(theme.text),
-                    );
-                    if self.query.trim().is_empty() {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let label = format!("View: {} ▼", self.settings.view.label());
-                            let button = egui::Button::new(
-                                RichText::new(label).size(13.0).color(theme.text),
-                            )
-                            .frame(false);
-                            let response = ui.add(button);
-                            if response.clicked() {
-                                self.view_menu_open = !self.view_menu_open;
-                                self.view_menu_opened = Instant::now();
-                                self.view_menu_anchor = Some(response.rect.right_bottom());
-                            }
-                        });
-                    }
-                });
-                ui.add_space(8.0);
-
-                let scroll_height = (ui.available_height() - footer_h).max(80.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("rostod_all")
-                    .max_height(scroll_height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
-
-                        let content_width = ui.available_width();
-                        let mut scrolled = false;
-                        let mut position = pinned_items;
-
-                        for row in &plan.rows[plan.pinned_rows..] {
-                            match &row.header {
-                                Some(Header::Pinned { expanded }) => {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new("Pinned")
-                                                .font(FontId::new(11.5, strong.clone()))
-                                                .color(theme.dim),
-                                        );
-                                        if plan.pinned_total > PIN_COLS * PIN_ROWS {
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let label = if *expanded {
-                                                        "Show less"
-                                                    } else {
-                                                        "Show more"
-                                                    };
-                                                    let button = egui::Button::new(
-                                                        RichText::new(label)
-                                                            .size(11.0)
-                                                            .color(theme.accent_fg()),
-                                                    )
-                                                    .frame(false);
-                                                    if ui.add(button).clicked() {
-                                                        actions.toggle_pins = true;
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    continue;
-                                }
-                                Some(Header::Letter(text)) => {
-                                    if position > 0 {
-                                        ui.add_space(6.0);
-                                    }
-                                    let button = egui::Button::new(
-                                        RichText::new(text)
-                                            .font(FontId::new(15.0, strong.clone()))
-                                            .color(theme.dim),
-                                    )
-                                    .frame(false)
-                                    .min_size(Vec2::new(0.0, 20.0));
-                                    let response = ui.add(button);
-                                    if response.clicked() {
-                                        actions.open_letters = true;
-                                    }
-                                    let letter = text.chars().next();
-                                    if letter.is_some() && self.scroll_to_letter == letter {
-                                        ui.scroll_to_rect(response.rect, Some(Align::TOP));
-                                        if position < plan.len() {
-                                            self.selected = position;
-                                        }
-                                        self.scroll_to_selected = false;
-                                        self.scroll_to_letter = None;
-                                    }
-                                    ui.add_space(2.0);
-                                    continue;
-                                }
-                                None => {}
-                            }
-                            if row.items.is_empty() {
-                                continue;
-                            }
-
-                            let mut width = tile_width(content_width, row.cols);
-                            if row.indented {
-                                width = (width - INDENT).max(80.0);
-                            }
-                            let height = row.height;
-                            let indented = row.indented;
-
+                    // Windows' pill-shaped search field, complete with a
+                    // magnifier drawn at the left.
+                    let search = egui::Frame::none()
+                        .fill(theme.surface)
+                        .rounding(Rounding::same(20.0))
+                        .inner_margin(Margin::symmetric(16.0, 9.0))
+                        .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                if indented {
-                                    ui.add_space(INDENT);
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                let center = icon_rect.center();
+                                let stroke = Stroke::new(1.4_f32, theme.dim);
+                                ui.painter().circle_stroke(
+                                    egui::pos2(center.x - 1.0, center.y - 1.0),
+                                    5.0,
+                                    stroke,
+                                );
+                                ui.painter().line_segment(
+                                    [
+                                        egui::pos2(center.x + 3.0, center.y + 3.0),
+                                        egui::pos2(center.x + 6.5, center.y + 6.5),
+                                    ],
+                                    stroke,
+                                );
+                                ui.add_space(6.0);
+                                let response = ui.add_sized(
+                                    [ui.available_width(), 20.0],
+                                    egui::TextEdit::singleline(&mut self.query)
+                                        .frame(false)
+                                        .hint_text(RichText::new("Search apps").color(theme.dim))
+                                        .font(FontId::proportional(13.5))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                if self.focus_search {
+                                    response.request_focus();
+                                    self.focus_search = false;
                                 }
-                                for item in &row.items {
-                                    let selected = position == self.selected;
-                                    match item {
-                                        Item::App(index) => {
-                                            let index = *index;
-                                            let app = &self.apps[index];
-                                            let response = app_tile(
-                                                ui,
-                                                &theme,
-                                                app,
-                                                icons[index].as_ref(),
-                                                width,
-                                                height,
-                                                selected,
-                                            );
+                                response
+                            })
+                            .inner
+                        });
+                    self.search_focused = search.inner.has_focus();
 
-                                            if response.hovered() {
-                                                self.selected = position;
-                                                self.scroll_to_selected = false;
-                                            }
-                                            if response.clicked() {
-                                                actions.launch = Some(index);
-                                            }
-                                            if response.drag_started() {
-                                                self.drag_tab = Some(app.key.clone());
-                                            }
-                                            // The tile being carried fades out.
-                                            if self.drag_tab.as_deref() == Some(app.key.as_str()) {
-                                                ui.painter().rect_filled(
-                                                    response.rect,
-                                                    Rounding::same(6.0),
-                                                    theme.panel.gamma_multiply(0.6),
+                    ui.add_space(12.0);
+                    let strong = FontFamily::Name("strong".into());
+
+                    // The Pinned block is fixed; only the All section below it
+                    // scrolls.
+                    let pinned_items: usize = plan.rows[..plan.pinned_rows]
+                        .iter()
+                        .map(|row| row.items.len())
+                        .sum();
+                    self.draw_pinned_block(
+                        ui,
+                        &plan.rows[..plan.pinned_rows],
+                        plan.pinned_total,
+                        &mut actions,
+                    );
+                    if plan.pinned_rows > 0 {
+                        ui.add_space(PIN_GUTTER);
+                    }
+
+                    // The All header and the view picker, like Start's "All" and
+                    // "View: Category" row.
+                    ui.horizontal(|ui| {
+                        let heading = if self.query.trim().is_empty() {
+                            "All".to_string()
+                        } else {
+                            format!("{} results", plan.len())
+                        };
+                        ui.label(
+                            RichText::new(heading)
+                                .font(FontId::new(15.0, strong.clone()))
+                                .color(theme.text),
+                        );
+                        if self.query.trim().is_empty() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let label = format!("View: {} ▼", self.settings.view.label());
+                                let button = egui::Button::new(
+                                    RichText::new(label).size(13.0).color(theme.text),
+                                )
+                                .frame(false);
+                                let response = ui.add(button);
+                                if response.clicked() {
+                                    self.view_menu_open = !self.view_menu_open;
+                                    self.view_menu_opened = Instant::now();
+                                    self.view_menu_anchor = Some(response.rect.right_bottom());
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(8.0);
+
+                    let scroll_height = (ui.available_height() - footer_h).max(80.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("rostod_all")
+                        .max_height(scroll_height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
+
+                            let content_width = ui.available_width();
+                            let mut scrolled = false;
+                            let mut position = pinned_items;
+
+                            for row in &plan.rows[plan.pinned_rows..] {
+                                match &row.header {
+                                    Some(Header::Pinned { expanded }) => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Pinned")
+                                                    .font(FontId::new(11.5, strong.clone()))
+                                                    .color(theme.dim),
+                                            );
+                                            if plan.pinned_total > PIN_COLS * PIN_ROWS {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        let label = if *expanded {
+                                                            "Show less"
+                                                        } else {
+                                                            "Show more"
+                                                        };
+                                                        let button = egui::Button::new(
+                                                            RichText::new(label)
+                                                                .size(11.0)
+                                                                .color(theme.accent_fg()),
+                                                        )
+                                                        .frame(false);
+                                                        if ui.add(button).clicked() {
+                                                            actions.toggle_pins = true;
+                                                        }
+                                                    },
                                                 );
                                             }
-                                            if selected && self.scroll_to_selected && !scrolled {
-                                                response.scroll_to_me(Some(Align::Center));
-                                                scrolled = true;
+                                        });
+                                        ui.add_space(4.0);
+                                        continue;
+                                    }
+                                    Some(Header::Letter(text)) => {
+                                        if position > 0 {
+                                            ui.add_space(6.0);
+                                        }
+                                        let button = egui::Button::new(
+                                            RichText::new(text)
+                                                .font(FontId::new(15.0, strong.clone()))
+                                                .color(theme.dim),
+                                        )
+                                        .frame(false)
+                                        .min_size(Vec2::new(0.0, 20.0));
+                                        let response = ui.add(button);
+                                        if response.clicked() {
+                                            actions.open_letters = true;
+                                        }
+                                        let letter = text.chars().next();
+                                        if letter.is_some() && self.scroll_to_letter == letter {
+                                            ui.scroll_to_rect(response.rect, Some(Align::TOP));
+                                            if position < plan.len() {
+                                                self.selected = position;
                                             }
+                                            self.scroll_to_selected = false;
+                                            self.scroll_to_letter = None;
+                                        }
+                                        ui.add_space(2.0);
+                                        continue;
+                                    }
+                                    None => {}
+                                }
+                                if row.items.is_empty() {
+                                    continue;
+                                }
 
-                                            let is_pinned = pinned_set.contains(&app.key);
-                                            let can_remove =
-                                                context::uninstallable(app, &self.uninstallers);
-                                            response.context_menu(|ui| {
-                                                if let Some(command) =
-                                                    app_menu(
+                                let mut width = tile_width(content_width, row.cols);
+                                if row.indented {
+                                    width = (width - INDENT).max(80.0);
+                                }
+                                let height = row.height;
+                                let indented = row.indented;
+
+                                ui.horizontal(|ui| {
+                                    if indented {
+                                        ui.add_space(INDENT);
+                                    }
+                                    for item in &row.items {
+                                        let selected = position == self.selected;
+                                        match item {
+                                            Item::App(index) => {
+                                                let index = *index;
+                                                let app = &self.apps[index];
+                                                let response = app_tile(
+                                                    ui,
+                                                    &theme,
+                                                    app,
+                                                    icons[index].as_ref(),
+                                                    width,
+                                                    height,
+                                                    selected,
+                                                );
+
+                                                if response.hovered() {
+                                                    self.selected = position;
+                                                    self.scroll_to_selected = false;
+                                                }
+                                                if response.clicked() {
+                                                    actions.launch = Some(index);
+                                                }
+                                                if response.drag_started() {
+                                                    self.tabs.drag = Some(app.key.clone());
+                                                }
+                                                // The tile being carried fades out.
+                                                if self.tabs.drag.as_deref()
+                                                    == Some(app.key.as_str())
+                                                {
+                                                    ui.painter().rect_filled(
+                                                        response.rect,
+                                                        Rounding::same(6.0),
+                                                        theme.panel.gamma_multiply(0.6),
+                                                    );
+                                                }
+                                                if selected && self.scroll_to_selected && !scrolled
+                                                {
+                                                    response.scroll_to_me(Some(Align::Center));
+                                                    scrolled = true;
+                                                }
+
+                                                let is_pinned = self.settings.is_pinned(&app.key);
+                                                let can_remove =
+                                                    self.uninstallable_keys.contains(&app.key);
+                                                response.context_menu(|ui| {
+                                                    if let Some(command) = app_menu(
                                                         ui,
                                                         app,
                                                         is_pinned,
@@ -978,88 +988,91 @@ impl RostodApp {
                                                         can_remove,
                                                         &self.settings.tabs,
                                                         false,
-                                                    )
-                                                {
-                                                    actions.command = Some((index, command));
+                                                    ) {
+                                                        actions.command = Some((index, command));
+                                                    }
+                                                });
+                                            }
+                                            Item::Folder {
+                                                name,
+                                                count,
+                                                expanded,
+                                            } => {
+                                                let response = folder_tile(
+                                                    ui, &theme, name, *count, *expanded, width,
+                                                    selected,
+                                                );
+                                                if response.hovered() {
+                                                    self.selected = position;
+                                                    self.scroll_to_selected = false;
                                                 }
-                                            });
-                                        }
-                                        Item::Folder {
-                                            name,
-                                            count,
-                                            expanded,
-                                        } => {
-                                            let response = folder_tile(
-                                                ui, &theme, name, *count, *expanded, width,
-                                                selected,
-                                            );
-                                            if response.hovered() {
-                                                self.selected = position;
-                                                self.scroll_to_selected = false;
+                                                if response.clicked() {
+                                                    actions.folder = Some(name.clone());
+                                                }
+                                                if selected && self.scroll_to_selected && !scrolled
+                                                {
+                                                    response.scroll_to_me(Some(Align::Center));
+                                                    scrolled = true;
+                                                }
                                             }
-                                            if response.clicked() {
-                                                actions.folder = Some(name.clone());
-                                            }
-                                            if selected && self.scroll_to_selected && !scrolled {
-                                                response.scroll_to_me(Some(Align::Center));
-                                                scrolled = true;
-                                            }
-                                        }
-                                        // Pinned folders live above this list only.
-                                        Item::PinFolder { .. } => {}
-                                        Item::Category { name, apps } => {
-                                            let icons: Vec<Option<egui::TextureHandle>> = apps
-                                                .iter()
-                                                .map(|&app| {
-                                                    self.icons.get(&self.apps[app].key).cloned()
-                                                })
-                                                .collect();
-                                            let response = category_card(
-                                                ui, &theme, name, &icons, width, selected,
-                                            );
-                                            if response.hovered() {
-                                                self.selected = position;
-                                                self.scroll_to_selected = false;
-                                            }
-                                            if response.clicked() {
-                                                let keys: Vec<String> = apps
+                                            // Pinned folders live above this list only.
+                                            Item::PinFolder { .. } => {}
+                                            Item::Category { name, apps } => {
+                                                let icons: Vec<Option<egui::TextureHandle>> = apps
                                                     .iter()
-                                                    .map(|&app| self.apps[app].key.clone())
+                                                    .map(|&app| {
+                                                        self.icons.get(&self.apps[app].key).cloned()
+                                                    })
                                                     .collect();
-                                                actions.open_folder = Some((
-                                                    name.clone(),
-                                                    keys,
-                                                                                        response.rect.left_bottom(),
-                                ));
-                                            }
-                                            if selected && self.scroll_to_selected && !scrolled {
-                                                response.scroll_to_me(Some(Align::Center));
-                                                scrolled = true;
+                                                let response = category_card(
+                                                    ui, &theme, name, &icons, width, selected,
+                                                );
+                                                if response.hovered() {
+                                                    self.selected = position;
+                                                    self.scroll_to_selected = false;
+                                                }
+                                                if response.clicked() {
+                                                    let keys: Vec<String> = apps
+                                                        .iter()
+                                                        .map(|&app| self.apps[app].key.clone())
+                                                        .collect();
+                                                    actions.open_folder = Some((
+                                                        name.clone(),
+                                                        keys,
+                                                        response.rect.left_bottom(),
+                                                    ));
+                                                }
+                                                if selected && self.scroll_to_selected && !scrolled
+                                                {
+                                                    response.scroll_to_me(Some(Align::Center));
+                                                    scrolled = true;
+                                                }
                                             }
                                         }
+                                        position += 1;
                                     }
-                                    position += 1;
-                                }
-                            });
-                        }
+                                });
+                            }
 
-                        if scrolled {
-                            self.scroll_to_selected = false;
-                        }
-                        if plan.len() == 0 {
-                            ui.add_space(12.0);
-                            ui.label(RichText::new("No apps match that search").color(theme.dim));
-                        }
-                    });
+                            if scrolled {
+                                self.scroll_to_selected = false;
+                            }
+                            if plan.len() == 0 {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new("No apps match that search").color(theme.dim),
+                                );
+                            }
+                        });
                 }
 
                 ui.horizontal(|ui| {
                     let left = format!("Rostod  ·  {} apps", self.apps.len());
                     ui.label(RichText::new(left).size(11.0).color(theme.dim));
                     ui.add_space(14.0);
-                    let hint = if self.drag_tab.is_some() {
+                    let hint = if self.tabs.drag.is_some() {
                         "release on a tab to add this app"
-                    } else if self.active_tab.is_some() {
+                    } else if self.tabs.active.is_some() {
                         "click opens  ·  right-click for options"
                     } else {
                         "arrows move  ·  enter opens  ·  right-click pins"
@@ -1126,58 +1139,70 @@ impl RostodApp {
         let mut drop_on: Option<usize> = None;
         let mut hover_tab: Option<usize> = None;
         let mut create = false;
-        let dragging = self.drag_tab.is_some();
+        let dragging = self.tabs.drag.is_some();
         let released = ui.input(|input| input.pointer.any_released());
 
         ui.horizontal(|ui| {
-            if tab_pill(ui, theme, "Start", self.active_tab.is_none(), false).clicked() {
+            if tab_pill(ui, theme, "Start", self.tabs.active.is_none(), false).clicked() {
                 switch = Some(None);
             }
-            for (index, tab) in self.settings.tabs.iter().enumerate() {
-                let active = self.active_tab == Some(index);
-                let response = tab_pill(ui, theme, &tab.name, active, dragging);
-                if dragging && response.contains_pointer() {
-                    hover_tab = Some(index);
-                    if released {
-                        drop_on = Some(index);
-                    }
-                    continue;
-                }
-                if response.clicked() {
-                    switch = Some(Some(index));
-                }
-                let name = tab.name.clone();
-                response.context_menu(|ui| {
-                    if ui.button("Rename").clicked() {
-                        rename = Some((Some(index), name.clone()));
-                        ui.close_menu();
-                    }
-                    if ui.button("Delete").clicked() {
-                        delete = Some(index);
-                        ui.close_menu();
-                    }
+            // The tabs scroll sideways so `+` never leaves the panel.
+            let room = (ui.available_width() - 30.0).max(80.0);
+            egui::ScrollArea::horizontal()
+                .id_salt("rostod_tab_strip")
+                .max_width(room)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, tab) in self.settings.tabs.iter().enumerate() {
+                            let active = self.tabs.active == Some(index);
+                            let label = shorten(&tab.name, 18);
+                            let response = tab_pill(ui, theme, &label, active, dragging);
+                            if dragging && response.contains_pointer() {
+                                hover_tab = Some(index);
+                                if released {
+                                    drop_on = Some(index);
+                                }
+                                continue;
+                            }
+                            if response.clicked() {
+                                switch = Some(Some(index));
+                            }
+                            let name = tab.name.clone();
+                            response.context_menu(|ui| {
+                                if ui.button("Rename").clicked() {
+                                    rename = Some((Some(index), name.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Delete").clicked() {
+                                    delete = Some(index);
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                    });
                 });
-            }
             if tab_pill(ui, theme, "+", false, false).clicked() {
                 create = true;
             }
         });
 
-        self.drag_hover_tab = if dragging { hover_tab } else { None };
+        self.tabs.drag_hover = if dragging { hover_tab } else { None };
 
         if let Some(index) = drop_on {
-            if let Some(key) = self.drag_tab.take() {
-                if self.settings.tab_add_app(index, &key) {
-                    settings::save(&self.settings);
-                }
+            if let Some(key) = self.tabs.drag.clone() {
+                self.tabs.add_app(&mut self.settings, index, &key);
                 // Show where the app landed.
                 switch = Some(Some(index));
             }
-        } else if released {
-            self.drag_tab = None;
+        } else if released || !ui.input(|input| input.pointer.any_down()) {
+            // A release outside the window never reaches this frame, so also
+            // give up whenever the mouse is no longer held down.
+            self.tabs.drag = None;
         }
 
-        if let Some((target, mut text)) = self.tab_editor.take() {
+        if let Some((target, mut text)) = self.tabs.editor.take() {
             let mut commit = false;
             let mut cancel = false;
             ui.horizontal(|ui| {
@@ -1200,25 +1225,21 @@ impl RostodApp {
             if commit {
                 self.apply_tab_edit(target, text);
             } else if cancel {
-                self.tab_editor = None;
+                self.tabs.editor = None;
             } else {
-                self.tab_editor = Some((target, text));
+                self.tabs.editor = Some((target, text));
             }
         }
         if create {
-            self.tab_editor = Some((None, String::new()));
+            self.tabs.editor = Some((None, String::new()));
         }
         if let Some((target, name)) = rename {
-            self.tab_editor = Some((target, name));
+            self.tabs.editor = Some((target, name));
         }
         if let Some(index) = delete {
-            self.settings.tabs.remove(index);
-            self.active_tab = match self.active_tab {
-                Some(active) if active == index => None,
-                Some(active) if active > index => Some(active - 1),
-                other => other,
-            };
-            settings::save(&self.settings);
+            // Deleting the open tab returns to Start; the picker, which is
+            // addressed by index, closes either way.
+            self.tabs.delete(&mut self.settings, index);
         }
         if let Some(target) = switch {
             self.activate_tab(target);
@@ -1227,57 +1248,40 @@ impl RostodApp {
 
     /// Create or rename a tab from the name being typed.
     fn apply_tab_edit(&mut self, target: Option<usize>, name: String) {
-        let name = name.trim().to_string();
-        self.tab_editor = None;
-        if name.is_empty() {
-            return;
+        if self.tabs.set_name(&mut self.settings, target, &name) {
+            self.enter_tab_state();
         }
-        match target {
-            Some(index) => {
-                if let Some(tab) = self.settings.tabs.get_mut(index) {
-                    tab.name = name;
-                }
-            }
-            None => {
-                self.settings.tabs.push(settings::Tab {
-                    name,
-                    apps: Vec::new(),
-                });
-                self.active_tab = Some(self.settings.tabs.len() - 1);
-            }
-        }
-        settings::save(&self.settings);
     }
 
     /// Show Start (`None`) or one of the tabs.
     fn activate_tab(&mut self, target: Option<usize>) {
-        if let Some(index) = target {
-            if index >= self.settings.tabs.len() {
-                return;
-            }
+        if target.is_some_and(|index| index >= self.settings.tabs.len()) {
+            return;
         }
-        self.active_tab = target;
+        self.tabs.activate(target, self.settings.tabs.len());
+        self.enter_tab_state();
+    }
+
+    /// Start's search, flyouts and focus belong to Start, not to a tab.
+    fn enter_tab_state(&mut self) {
         self.query.clear();
         self.search_focused = false;
-        self.focus_search = target.is_none();
+        self.focus_search = self.tabs.active.is_none();
         self.open_folder = None;
         self.view_menu_open = false;
         self.letter_panel = false;
-        self.tab_picker = None;
     }
 
     /// Ctrl+Tab through Start and the tabs, wrapping at either end.
     fn cycle_tab(&mut self, step: isize) {
-        let total = self.settings.tabs.len() + 1;
-        let current = self.active_tab.map(|index| index + 1).unwrap_or(0) as isize;
-        let next = (current + step).rem_euclid(total as isize) as usize;
-        self.activate_tab(if next == 0 { None } else { Some(next - 1) });
+        self.tabs.cycle(self.settings.tabs.len(), step);
+        self.enter_tab_state();
     }
 
     /// A tab's own page: large tiles, no search, no pinned block.
     fn draw_tab_page(&mut self, ui: &mut egui::Ui, index: usize, footer_h: f32, theme: &Theme) {
         let Some(tab) = self.settings.tabs.get(index) else {
-            self.active_tab = None;
+            self.tabs.active = None;
             return;
         };
         let title = tab.name.clone();
@@ -1297,7 +1301,7 @@ impl RostodApp {
                     .color(theme.text),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let picker_open = matches!(self.tab_picker, Some((open, _)) if open == index);
+                let picker_open = matches!(self.tabs.picker, Some((open, _)) if open == index);
                 let label = if picker_open { "Done" } else { "+ Add apps" };
                 let add = ui.add(
                     egui::Button::new(RichText::new(label).size(12.0).color(theme.accent))
@@ -1305,7 +1309,7 @@ impl RostodApp {
                 );
                 if add.clicked() {
                     if picker_open {
-                        self.tab_picker = None;
+                        self.tabs.picker = None;
                     } else {
                         open_picker = Some(add.rect.left_bottom());
                     }
@@ -1324,9 +1328,9 @@ impl RostodApp {
             });
         });
         if let Some(anchor) = open_picker {
-            self.tab_picker = Some((index, anchor));
-            self.tab_picker_query.clear();
-            self.tab_picker_opened = Instant::now();
+            self.tabs.picker = Some((index, anchor));
+            self.tabs.picker_query.clear();
+            self.tabs.picker_opened = Instant::now();
         }
         ui.add_space(10.0);
 
@@ -1365,7 +1369,7 @@ impl RostodApp {
                                 launch = Some(index);
                             }
                             let pinned = self.settings.is_pinned(&app.key);
-                            let can_remove = context::uninstallable(app, &self.uninstallers);
+                            let can_remove = self.uninstallable_keys.contains(&app.key);
                             response.context_menu(|ui| {
                                 if let Some(choice) = app_menu(
                                     ui,
@@ -1395,7 +1399,7 @@ impl RostodApp {
     /// A small chip under the pointer naming the app being dragged, and the
     /// tab it would land on.
     fn draw_drag_ghost(&mut self, ctx: &egui::Context) {
-        let Some(key) = self.drag_tab.clone() else {
+        let Some(key) = self.tabs.drag.clone() else {
             return;
         };
         let Some(app) = self.apps.iter().find(|app| app.key == key) else {
@@ -1409,7 +1413,8 @@ impl RostodApp {
         let icon = self.icons.get(&key).cloned();
         let screen = ctx.screen_rect();
         let target = self
-            .drag_hover_tab
+            .tabs
+            .drag_hover
             .and_then(|index| self.settings.tabs.get(index))
             .map(|tab| tab.name.clone());
         let origin = egui::pos2(
@@ -1430,9 +1435,7 @@ impl RostodApp {
                             let (icon_rect, _) =
                                 ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                             draw_icon(ui.painter(), &theme, app, icon.as_ref(), icon_rect, 18.0);
-                            ui.label(
-                                RichText::new(&app.name).size(12.0).color(theme.text),
-                            );
+                            ui.label(RichText::new(&app.name).size(12.0).color(theme.text));
                             if let Some(name) = &target {
                                 ui.label(
                                     RichText::new(format!("→ {name}"))
@@ -1447,11 +1450,11 @@ impl RostodApp {
 
     /// The searchable app list behind a tab's "+ Add apps" button.
     fn draw_tab_picker(&mut self, ctx: &egui::Context) {
-        let Some((tab_index, anchor)) = self.tab_picker else {
+        let Some((tab_index, anchor)) = self.tabs.picker else {
             return;
         };
         if tab_index >= self.settings.tabs.len() {
-            self.tab_picker = None;
+            self.tabs.picker = None;
             return;
         }
 
@@ -1468,12 +1471,12 @@ impl RostodApp {
         );
         let tab_name = self.settings.tabs[tab_index].name.clone();
         let members = self.settings.tabs[tab_index].apps.clone();
-        let query = self.tab_picker_query.trim().to_lowercase();
+        let query = self.tabs.picker_query.trim().to_lowercase();
         let rows: Vec<usize> = self
             .apps
             .iter()
             .enumerate()
-            .filter(|(_, app)| query.is_empty() || app.name.to_lowercase().contains(&query))
+            .filter(|(_, app)| query.is_empty() || app.name_lower.contains(&query))
             .map(|(index, _)| index)
             .collect();
 
@@ -1496,14 +1499,14 @@ impl RostodApp {
                         );
                         ui.add_space(4.0);
                         let field = ui.add(
-                            egui::TextEdit::singleline(&mut self.tab_picker_query)
+                            egui::TextEdit::singleline(&mut self.tabs.picker_query)
                                 .hint_text("Find an app")
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::proportional(12.5)),
                         );
-                        if self.tab_picker_opened.elapsed() < Duration::from_millis(250) {
-                            field.request_focus();
-                        }
+                        // Clicking a row takes focus away, and the picker owns
+                        // the keyboard while it is open, so take it back.
+                        field.request_focus();
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
                             .id_salt("rostod_tab_picker_list")
@@ -1512,9 +1515,7 @@ impl RostodApp {
                             .show(ui, |ui| {
                                 if rows.is_empty() {
                                     ui.label(
-                                        RichText::new("No apps match")
-                                            .size(12.0)
-                                            .color(theme.dim),
+                                        RichText::new("No apps match").size(12.0).color(theme.dim),
                                     );
                                     return;
                                 }
@@ -1550,12 +1551,12 @@ impl RostodApp {
             return;
         }
 
-        if self.tab_picker_opened.elapsed() > Duration::from_millis(150)
+        if self.tabs.picker_opened.elapsed() > Duration::from_millis(150)
             && ctx.input(|input| input.pointer.any_pressed())
         {
             if let Some(pointer) = ctx.pointer_latest_pos() {
                 if !inside.expand(6.0).contains(pointer) {
-                    self.tab_picker = None;
+                    self.tabs.picker = None;
                 }
             }
         }
@@ -1567,7 +1568,6 @@ impl RostodApp {
         ui: &mut egui::Ui,
         rows: &[Row],
         pinned_total: usize,
-        pinned_set: &HashSet<String>,
         actions: &mut Actions,
     ) {
         let Some((header, grid)) = rows.split_first() else {
@@ -1591,10 +1591,9 @@ impl RostodApp {
                     } else {
                         "Show more ▼"
                     };
-                    let button = egui::Button::new(
-                        RichText::new(label).size(13.0).color(theme.text),
-                    )
-                    .frame(false);
+                    let button =
+                        egui::Button::new(RichText::new(label).size(13.0).color(theme.text))
+                            .frame(false);
                     if ui.add(button).clicked() {
                         actions.toggle_pins = true;
                     }
@@ -1652,9 +1651,11 @@ impl RostodApp {
                                         app,
                                         icon.as_ref(),
                                         width,
-                                        selected,
-                                        dragging,
-                                        grouping,
+                                        PinVisual {
+                                            selected,
+                                            dragging,
+                                            grouping,
+                                        },
                                     );
 
                                     if response.hovered() {
@@ -1692,21 +1693,18 @@ impl RostodApp {
                                         released = true;
                                     }
 
-                                    let is_pinned = pinned_set.contains(&key);
-                                    let can_remove =
-                                        context::uninstallable(app, &self.uninstallers);
+                                    let is_pinned = self.settings.is_pinned(&key);
+                                    let can_remove = self.uninstallable_keys.contains(&app.key);
                                     response.context_menu(|ui| {
-                                        if let Some(command) =
-                                            app_menu(
-                                                ui,
-                                                app,
-                                                is_pinned,
-                                                true,
-                                                can_remove,
-                                                &self.settings.tabs,
-                                                false,
-                                            )
-                                        {
+                                        if let Some(command) = app_menu(
+                                            ui,
+                                            app,
+                                            is_pinned,
+                                            true,
+                                            can_remove,
+                                            &self.settings.tabs,
+                                            false,
+                                        ) {
                                             actions.command = Some((index, command));
                                         }
                                     });
@@ -1721,13 +1719,7 @@ impl RostodApp {
                                         Some(DropTarget::Folder(target)) if target == name
                                     );
                                     let response = pin_folder_tile(
-                                        ui,
-                                        &theme,
-                                        name,
-                                        &icons,
-                                        width,
-                                        selected,
-                                        grouping,
+                                        ui, &theme, name, &icons, width, selected, grouping,
                                     );
 
                                     if response.hovered() {
@@ -1739,19 +1731,15 @@ impl RostodApp {
                                             .iter()
                                             .map(|&app| self.apps[app].key.clone())
                                             .collect();
-                                        actions.open_folder = Some((
-                                            name.clone(),
-                                            keys,
-                                            response.rect.left_bottom(),
-                                        ));
+                                        actions.open_folder =
+                                            Some((name.clone(), keys, response.rect.left_bottom()));
                                     }
                                     if selected && self.scroll_to_selected && !scrolled {
                                         response.scroll_to_me(Some(Align::Center));
                                         scrolled = true;
                                     }
                                     if self.drag_pin.is_some() && response.contains_pointer() {
-                                        self.drop_target =
-                                            Some(DropTarget::Folder(name.clone()));
+                                        self.drop_target = Some(DropTarget::Folder(name.clone()));
                                     }
                                     if response.drag_stopped() {
                                         released = true;
@@ -1835,8 +1823,7 @@ impl RostodApp {
                         );
                         ui.add_space(4.0);
 
-                        let tile =
-                            (width - 24.0 - GAP * (cols as f32 - 1.0)) / cols as f32 - 1.0;
+                        let tile = (width - 24.0 - GAP * (cols as f32 - 1.0)) / cols as f32 - 1.0;
                         egui::ScrollArea::vertical()
                             .max_height(max_h)
                             .auto_shrink([false, true])
@@ -1852,28 +1839,24 @@ impl RostodApp {
                                                 app,
                                                 icon.as_ref(),
                                                 tile,
-                                                false,
-                                                false,
-                                                false,
+                                                PinVisual::default(),
                                             );
                                             if response.clicked() {
                                                 launch = Some(index);
                                             }
                                             let pinned = self.settings.is_pinned(&app.key);
                                             let can_remove =
-                                                context::uninstallable(app, &self.uninstallers);
+                                                self.uninstallable_keys.contains(&app.key);
                                             response.context_menu(|ui| {
-                                                if let Some(command) =
-                                                    app_menu(
-                                                        ui,
-                                                        app,
-                                                        pinned,
-                                                        false,
-                                                        can_remove,
-                                                        &self.settings.tabs,
-                                                        false,
-                                                    )
-                                                {
+                                                if let Some(command) = app_menu(
+                                                    ui,
+                                                    app,
+                                                    pinned,
+                                                    false,
+                                                    can_remove,
+                                                    &self.settings.tabs,
+                                                    false,
+                                                ) {
                                                     command_choice = Some((index, command));
                                                 }
                                             });
@@ -1918,9 +1901,9 @@ impl RostodApp {
         let screen = ctx.screen_rect();
         let mut chosen: Option<ViewMode> = None;
         let mut inside = Rect::NOTHING;
-        let anchor = self.view_menu_anchor.unwrap_or_else(|| {
-            egui::pos2(screen.right() - 24.0, screen.top() + 120.0)
-        });
+        let anchor = self
+            .view_menu_anchor
+            .unwrap_or_else(|| egui::pos2(screen.right() - 24.0, screen.top() + 120.0));
 
         egui::Area::new(Id::new("rostod_view_menu"))
             .order(egui::Order::Foreground)
@@ -1973,8 +1956,7 @@ impl RostodApp {
             match result {
                 Some(entries) => self.pending_sync = Some(entries),
                 None => {
-                    self.sync_status =
-                        Some("Could not read the Windows Start layout.".to_string())
+                    self.sync_status = Some("Could not read the Windows Start layout.".to_string())
                 }
             }
         }
@@ -2129,133 +2111,152 @@ impl RostodApp {
                                 egui::ScrollArea::vertical()
                                     .max_height(body_h)
                                     .auto_shrink([false, true])
-                                    .show(ui, |ui| {
-                                        match page {
-                                            PrefPage::General => {
-                                pref_section(ui, &theme, &strong, "Appearance", true);
-                                pref_row(ui, &theme, "Start view", |ui| {
-                                    egui::ComboBox::from_id_salt("rostod_view")
-                                        .selected_text(RichText::new(view.label()).size(12.0))
-                                        .width(124.0)
-                                        .show_ui(ui, |ui| {
-                                            for mode in [
-                                                ViewMode::Category,
-                                                ViewMode::NameGrid,
-                                                ViewMode::NameList,
-                                            ] {
-                                                ui.selectable_value(&mut view, mode, mode.label());
-                                            }
-                                        });
-                                });
-                                ui.add_space(8.0);
+                                    .show(ui, |ui| match page {
+                                        PrefPage::General => {
+                                            pref_section(ui, &theme, &strong, "Appearance", true);
+                                            pref_row(ui, &theme, "Start view", |ui| {
+                                                egui::ComboBox::from_id_salt("rostod_view")
+                                                    .selected_text(
+                                                        RichText::new(view.label()).size(12.0),
+                                                    )
+                                                    .width(124.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for mode in [
+                                                            ViewMode::Category,
+                                                            ViewMode::NameGrid,
+                                                            ViewMode::NameList,
+                                                        ] {
+                                                            ui.selectable_value(
+                                                                &mut view,
+                                                                mode,
+                                                                mode.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            });
+                                            ui.add_space(8.0);
 
-                                let mut show_all = self.settings.pins_expanded;
-                                if ui
-                                    .checkbox(
-                                        &mut show_all,
-                                        RichText::new("Show all pins by default")
-                                            .size(12.0)
-                                            .color(theme.text),
-                                    )
-                                    .changed()
-                                {
-                                    expanded = Some(show_all);
-                                }
-
-                                pref_section(ui, &theme, &strong, "Placement", false);
-                                pref_row(ui, &theme, "Position", |ui| {
-                                    egui::ComboBox::from_id_salt("rostod_anchor")
-                                        .selected_text(RichText::new(anchor.label()).size(12.0))
-                                        .width(124.0)
-                                        .show_ui(ui, |ui| {
-                                            for option in Anchor::ALL {
-                                                ui.selectable_value(
-                                                    &mut anchor,
-                                                    option,
-                                                    option.label(),
-                                                );
+                                            let mut show_all = self.settings.pins_expanded;
+                                            if ui
+                                                .checkbox(
+                                                    &mut show_all,
+                                                    RichText::new("Show all pins by default")
+                                                        .size(12.0)
+                                                        .color(theme.text),
+                                                )
+                                                .changed()
+                                            {
+                                                expanded = Some(show_all);
                                             }
-                                        });
-                                });
-                                ui.add_space(6.0);
-                                pref_row(ui, &theme, "Monitor", |ui| {
-                                    egui::ComboBox::from_id_salt("rostod_monitor")
-                                        .selected_text(RichText::new(monitor_label.clone()).size(12.0))
-                                        .width(124.0)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut monitor_choice,
-                                                MonitorChoice::Primary,
-                                                "Primary display",
+
+                                            pref_section(ui, &theme, &strong, "Placement", false);
+                                            pref_row(ui, &theme, "Position", |ui| {
+                                                egui::ComboBox::from_id_salt("rostod_anchor")
+                                                    .selected_text(
+                                                        RichText::new(anchor.label()).size(12.0),
+                                                    )
+                                                    .width(124.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for option in Anchor::ALL {
+                                                            ui.selectable_value(
+                                                                &mut anchor,
+                                                                option,
+                                                                option.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            });
+                                            ui.add_space(6.0);
+                                            pref_row(ui, &theme, "Monitor", |ui| {
+                                                egui::ComboBox::from_id_salt("rostod_monitor")
+                                                    .selected_text(
+                                                        RichText::new(monitor_label.clone())
+                                                            .size(12.0),
+                                                    )
+                                                    .width(124.0)
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut monitor_choice,
+                                                            MonitorChoice::Primary,
+                                                            "Primary display",
+                                                        );
+                                                        ui.selectable_value(
+                                                            &mut monitor_choice,
+                                                            MonitorChoice::Cursor,
+                                                            "Follow the cursor",
+                                                        );
+                                                        for monitor in &self.monitors {
+                                                            ui.selectable_value(
+                                                                &mut monitor_choice,
+                                                                MonitorChoice::Device(
+                                                                    monitor.device.clone(),
+                                                                ),
+                                                                monitor.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            });
+
+                                            pref_section(
+                                                ui,
+                                                &theme,
+                                                &strong,
+                                                "Windows Start",
+                                                false,
                                             );
-                                            ui.selectable_value(
-                                                &mut monitor_choice,
-                                                MonitorChoice::Cursor,
-                                                "Follow the cursor",
+                                            pref_row(ui, &theme, "Pinned list", |ui| {
+                                                let sync = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new("Sync from Start")
+                                                            .size(12.0)
+                                                            .color(theme.text),
+                                                    )
+                                                    .fill(theme.surface)
+                                                    .stroke(Stroke::new(1.0_f32, theme.border))
+                                                    .rounding(Rounding::same(6.0))
+                                                    .min_size(Vec2::new(0.0, 24.0)),
+                                                );
+                                                if sync.clicked() {
+                                                    sync_requested = true;
+                                                }
+                                            });
+                                            if let Some(status) = &self.sync_status {
+                                                ui.add_space(4.0);
+                                                ui.label(
+                                                    RichText::new(status)
+                                                        .size(11.0)
+                                                        .color(theme.dim),
+                                                );
+                                            }
+                                        }
+                                        PrefPage::Themes => {
+                                            themes_page(
+                                                ui,
+                                                &theme,
+                                                &strong,
+                                                &mut theme_mode,
+                                                &mut accent,
                                             );
-                                            for monitor in &self.monitors {
-                                                ui.selectable_value(
-                                                    &mut monitor_choice,
-                                                    MonitorChoice::Device(
-                                                        monitor.device.clone(),
-                                                    ),
-                                                    monitor.label(),
-                                                );
-                                            }
-                                        });
-                                });
-
-                                pref_section(ui, &theme, &strong, "Windows Start", false);
-                                pref_row(ui, &theme, "Pinned list", |ui| {
-                                    let sync = ui.add(
-                                        egui::Button::new(
-                                            RichText::new("Sync from Start")
-                                                .size(12.0)
-                                                .color(theme.text),
-                                        )
-                                        .fill(theme.surface)
-                                        .stroke(Stroke::new(1.0_f32, theme.border))
-                                        .rounding(Rounding::same(6.0))
-                                        .min_size(Vec2::new(0.0, 24.0)),
-                                    );
-                                    if sync.clicked() {
-                                        sync_requested = true;
-                                    }
-                                });
-                                if let Some(status) = &self.sync_status {
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(status).size(11.0).color(theme.dim));
-                                }
-                                            }
-                                            PrefPage::Themes => {
-                                                themes_page(
-                                                    ui,
-                                                    &theme,
-                                                    &strong,
-                                                    &mut theme_mode,
-                                                    &mut accent,
-                                                );
-                                            }
-                                            PrefPage::Startup => {
-                                                startup_page(
-                                                    ui,
-                                                    &theme,
-                                                    &strong,
-                                                    &mut start_at_login,
-                                                    self.startup_note.as_deref(),
-                                                );
-                                            }
-                                            PrefPage::Keys => {
-                                                keys_page(
-                                                    ui,
-                                                    &theme,
-                                                    &strong,
-                                                    &mut hotkey_choice,
-                                                    self.hotkey_ok,
-                                                    &mut self.recording_hotkey,
-                                                    &mut self.hotkey_note,
-                                                );
-                                            }
+                                        }
+                                        PrefPage::Startup => {
+                                            startup_page(
+                                                ui,
+                                                &theme,
+                                                &strong,
+                                                &mut start_at_login,
+                                                self.startup_note.as_deref(),
+                                            );
+                                        }
+                                        PrefPage::Keys => {
+                                            keys_page(
+                                                ui,
+                                                &theme,
+                                                &strong,
+                                                &mut hotkey_choice,
+                                                self.hotkey_ok,
+                                                &mut self.recording_hotkey,
+                                                &mut self.hotkey_note,
+                                            );
                                         }
                                     });
                             });
@@ -2339,8 +2340,9 @@ impl RostodApp {
             self.startup_note = None;
             if let Err(error) = startup::set(self.start_at_login) {
                 self.start_at_login = startup::current();
-                self.startup_note =
-                    Some(format!("Windows would not change the sign-in entry ({error})."));
+                self.startup_note = Some(format!(
+                    "Windows would not change the sign-in entry ({error})."
+                ));
             }
         }
         if hotkey_choice != self.settings.hotkey {
@@ -2392,9 +2394,7 @@ impl RostodApp {
                     .stroke(Stroke::new(1.0_f32, theme.border))
                     .show(ui, |ui| {
                         ui.set_min_width(240.0);
-                        let letters: Vec<char> = std::iter::once('#')
-                            .chain('A'..='Z')
-                            .collect();
+                        let letters: Vec<char> = std::iter::once('#').chain('A'..='Z').collect();
                         egui::Grid::new("rostod_letter_grid")
                             .spacing(Vec2::new(4.0, 4.0))
                             .show(ui, |ui| {
@@ -2422,7 +2422,6 @@ impl RostodApp {
             self.letter_panel = false;
         }
     }
-
 }
 
 impl eframe::App for RostodApp {
@@ -2462,18 +2461,23 @@ impl eframe::App for RostodApp {
         }
         self.handle_focus(ctx);
 
-        let results = self.results();
-        let query_active = !self.query.trim().is_empty();
-        let pinned = self.pinned_cells();
-        let plan = Plan::build(
-            &results,
-            &self.apps,
-            self.settings.view,
-            &pinned,
-            self.settings.pins_expanded,
-            &self.folders_expanded,
-            query_active,
-        );
+        // A tab page draws its own grid; Start's plan is not needed there.
+        let plan = if self.tabs.active.is_some() {
+            Plan::empty()
+        } else {
+            let results = self.results();
+            let query_active = !self.query.trim().is_empty();
+            let pinned = self.pinned_cells();
+            Plan::build(
+                &results,
+                &self.apps,
+                self.settings.view,
+                &pinned,
+                self.settings.pins_expanded,
+                &self.folders_expanded,
+                query_active,
+            )
+        };
         if self.selected >= plan.len() {
             self.selected = plan.len().saturating_sub(1);
         }
@@ -2505,10 +2509,8 @@ fn app_tile(
     selected: bool,
 ) -> egui::Response {
     // Draggable so an app can be dropped onto a tab pill.
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(width, height),
-        Sense::click_and_drag(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
     let rounding = Rounding::same(6.0);
     let painter = ui.painter();
 
@@ -2539,6 +2541,14 @@ fn app_tile(
     response
 }
 
+/// How a pinned tile is drawn right now.
+#[derive(Clone, Copy, Default)]
+struct PinVisual {
+    selected: bool,
+    dragging: bool,
+    grouping: bool,
+}
+
 /// Pinned apps sit in a grid of vertical tiles, icon above label.
 fn pinned_tile(
     ui: &mut egui::Ui,
@@ -2546,20 +2556,17 @@ fn pinned_tile(
     app: &AppEntry,
     icon: Option<&egui::TextureHandle>,
     width: f32,
-    selected: bool,
-    dragging: bool,
-    grouping: bool,
+    visual: PinVisual,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, PIN_H), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, PIN_H), Sense::click_and_drag());
     let rounding = Rounding::same(6.0);
     let painter = ui.painter();
 
-    if dragging || grouping {
+    if visual.dragging || visual.grouping {
         // Outlined while lifted, and when it would swallow the pin on drop.
         painter.rect_filled(rect, rounding, theme.selection_fill());
         painter.rect_stroke(rect, rounding, theme.selection_stroke());
-    } else if selected {
+    } else if visual.selected {
         painter.rect_filled(rect, rounding, theme.selection_fill());
         painter.rect_stroke(rect, rounding, theme.selection_stroke());
     } else if response.hovered() {
@@ -2910,17 +2917,27 @@ fn tab_pill(
         ui.painter()
             .rect_stroke(rect, rounding, Stroke::new(1.5_f32, theme.accent));
     }
-    let color = if target { theme.accent_fg() } else { theme.text };
+    let color = if target {
+        theme.accent_fg()
+    } else {
+        theme.text
+    };
     if dropping {
         ui.painter().text(
             egui::pos2(rect.left() + 9.0, rect.center().y),
             Align2::CENTER_CENTER,
             "+",
             FontId::proportional(13.0),
-            if target { theme.accent_fg() } else { theme.accent },
+            if target {
+                theme.accent_fg()
+            } else {
+                theme.accent
+            },
         );
     }
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), color);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), FontId::proportional(12.5), color);
     ui.painter().galley(
         egui::pos2(
             rect.center().x + extra * 0.5 - galley.size().x * 0.5,

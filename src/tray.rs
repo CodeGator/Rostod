@@ -6,9 +6,7 @@ use std::time::Duration;
 
 use eframe::egui::{Color32, Context, ViewportCommand};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{
-    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::single;
 
@@ -17,11 +15,7 @@ pub struct Tray {
     _icon: TrayIcon,
 }
 
-pub fn install(
-    ctx: Context,
-    show_requested: Arc<AtomicBool>,
-    accent: Color32,
-) -> Option<Tray> {
+pub fn install(ctx: Context, show_requested: Arc<AtomicBool>, accent: Color32) -> Option<Tray> {
     let menu = Menu::new();
     let open = MenuItem::new("Open Rostod", true, None);
     let quit = MenuItem::new("Quit Rostod", true, None);

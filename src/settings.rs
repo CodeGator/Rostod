@@ -252,6 +252,7 @@ impl Settings {
     }
 
     /// Every pinned app key, including folder members.
+    #[cfg(test)]
     pub fn pinned_keys(&self) -> Vec<String> {
         let mut keys = Vec::new();
         for pin in &self.pins {
@@ -313,10 +314,7 @@ impl Settings {
     /// Move one pin in front of another while dragging, keeping the dragged
     /// entry's identity.
     pub fn reorder(&mut self, dragged: &str, target: &str) {
-        let (Some(from), Some(to)) = (
-            self.entry_index(dragged),
-            self.entry_index(target),
-        ) else {
+        let (Some(from), Some(to)) = (self.entry_index(dragged), self.entry_index(target)) else {
             return;
         };
         if from == to {
@@ -332,10 +330,13 @@ impl Settings {
         let (Some(a), Some(b)) = (self.entry_index(dragged), self.entry_index(target)) else {
             return false;
         };
-        let (early, late) = if a < b { (dragged, target) } else { (target, dragged) };
-        self.pins.retain(
-            |pin| !matches!(pin, Pin::App(key) if key == early || key == late),
-        );
+        let (early, late) = if a < b {
+            (dragged, target)
+        } else {
+            (target, dragged)
+        };
+        self.pins
+            .retain(|pin| !matches!(pin, Pin::App(key) if key == early || key == late));
         let at = a.min(b).min(self.pins.len());
         self.pins.insert(
             at,
@@ -414,7 +415,22 @@ pub fn save(settings: &Settings) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(path, render(settings));
+    // Write beside the file and rename, so a failed or partial write cannot
+    // leave the user with no pins and no tabs.
+    let temp = path.with_extension("tmp");
+    if std::fs::write(&temp, render(settings)).is_ok() {
+        let _ = std::fs::rename(&temp, &path);
+    }
+}
+
+/// Tab names travel inside one settings line, so control characters become
+/// spaces.
+pub fn clean_tab_name(name: &str) -> String {
+    name.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn parse(text: &str) -> Settings {
@@ -501,7 +517,11 @@ fn render(settings: &Settings) -> String {
     ));
     out.push_str(&format!("hotkey={}\n", settings.hotkey));
     for tab in &settings.tabs {
-        out.push_str(&format!("tab={}\t{}\n", tab.name, tab.apps.join("\t")));
+        out.push_str(&format!(
+            "tab={}\t{}\n",
+            clean_tab_name(&tab.name),
+            tab.apps.join("\t")
+        ));
     }
     for pin in &settings.pins {
         match pin {
@@ -531,6 +551,19 @@ mod tests {
         });
         let restored = parse(&render(&settings));
         assert_eq!(restored.tabs, settings.tabs);
+    }
+
+    #[test]
+    fn control_characters_in_a_tab_name_cannot_write_other_lines() {
+        let mut settings = Settings::default();
+        settings.tabs.push(Tab {
+            name: "Bad\tName\npin=evil".to_string(),
+            apps: Vec::new(),
+        });
+        let restored = parse(&render(&settings));
+        assert_eq!(restored.tabs.len(), 1);
+        assert_eq!(restored.tabs[0].name, "Bad Name pin=evil");
+        assert!(restored.pins.is_empty());
     }
 
     #[test]
@@ -587,10 +620,7 @@ mod tests {
 
         assert_eq!(
             settings.pins,
-            vec![
-                Pin::App("a".to_string()),
-                Pin::App("b".to_string()),
-            ]
+            vec![Pin::App("a".to_string()), Pin::App("b".to_string()),]
         );
     }
 
@@ -649,10 +679,12 @@ mod tests {
 
     #[test]
     fn appearance_settings_survive_a_save_and_load() {
-        let mut settings = Settings::default();
-        settings.theme = ThemeMode::Dark;
-        settings.accent = Some("E3008C".to_string());
-        settings.hotkey = "ctrl+shift+space".to_string();
+        let settings = Settings {
+            theme: ThemeMode::Dark,
+            accent: Some("E3008C".to_string()),
+            hotkey: "ctrl+shift+space".to_string(),
+            ..Settings::default()
+        };
 
         let restored = parse(&render(&settings));
 
@@ -672,9 +704,11 @@ mod tests {
 
     #[test]
     fn placement_survives_a_save_and_load() {
-        let mut settings = Settings::default();
-        settings.anchor = Anchor::Right;
-        settings.monitor = MonitorChoice::Device(r"\\.\DISPLAY2".to_string());
+        let settings = Settings {
+            anchor: Anchor::Right,
+            monitor: MonitorChoice::Device(r"\\.\DISPLAY2".to_string()),
+            ..Settings::default()
+        };
 
         let restored = parse(&render(&settings));
 

@@ -10,7 +10,7 @@ use crate::settings::Tab;
 pub(crate) enum AppCommand {
     Pin(bool),
     MoveToFront,
-    AddToTab(String),
+    AddToTab(usize),
     RemoveFromTab,
     OpenLocation,
     RunAsAdmin,
@@ -42,9 +42,11 @@ pub(crate) fn app_menu(
     }
     if !tabs.is_empty() {
         ui.menu_button("Add to tab", |ui| {
-            for tab in tabs {
+            // The index, not the name: duplicate names can never add to the
+            // wrong tab.
+            for (index, tab) in tabs.iter().enumerate() {
                 if ui.button(&tab.name).clicked() {
-                    chosen = Some(AppCommand::AddToTab(tab.name.clone()));
+                    chosen = Some(AppCommand::AddToTab(index));
                     ui.close_menu();
                 }
             }

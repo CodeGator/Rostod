@@ -6,7 +6,6 @@
 //! rewritten by the shell on exit, so writing to it is not safe.
 
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
 use std::process::Command;
 
 use crate::apps::AppEntry;
@@ -26,16 +25,18 @@ pub enum PinEntry {
 
 /// Ask Windows for the current pinned list.
 pub fn export_layout() -> Option<Vec<PinEntry>> {
-    let path: PathBuf = std::env::temp_dir().join("rostod-start-layout.json");
-    let script = format!("Export-StartLayout -Path \"{}\"", path.display());
-    let status = Command::new("powershell.exe")
+    // Unique per process, and handed over through the environment rather than
+    // spliced into the command text: a fixed name invites interference and a
+    // quoted path lets PowerShell evaluate `$(...)` inside it.
+    let path =
+        std::env::temp_dir().join(format!("rostod-start-layout-{}.json", std::process::id()));
+    let status = Command::new(crate::sys::system32("powershell.exe"))
+        .env("ROSTOD_LAYOUT", &path)
         .args([
             "-NoProfile",
             "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
             "-Command",
-            &script,
+            "Export-StartLayout -Path $env:ROSTOD_LAYOUT",
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -155,9 +156,8 @@ pub fn match_entries(entries: &[PinEntry], apps: &[AppEntry]) -> Vec<String> {
                 let stem = std::path::Path::new(&wanted)
                     .file_stem()
                     .and_then(|stem| stem.to_str());
-                app = stem.and_then(|stem| {
-                    apps.iter().find(|app| app.name.eq_ignore_ascii_case(stem))
-                });
+                app = stem
+                    .and_then(|stem| apps.iter().find(|app| app.name.eq_ignore_ascii_case(stem)));
             }
         }
         let Some(app) = app else {
@@ -202,10 +202,12 @@ fn expand_env(path: &str) -> String {
 mod tests {
     use super::*;
     use crate::apps::Target;
+    use std::path::PathBuf;
 
     fn app(name: &str, key: &str) -> AppEntry {
         AppEntry {
             name: name.to_string(),
+            name_lower: name.to_lowercase(),
             key: key.to_string(),
             folder: None,
             target: Target::Shortcut(PathBuf::from(key)),
@@ -245,12 +247,12 @@ mod tests {
 
     #[test]
     fn a_stale_shortcut_path_falls_back_to_its_name() {
-        let apps = vec![app(
-            "Ollama",
-            r"C:\Programs\Ollama\Ollama.lnk",
-        )];
+        let apps = vec![app("Ollama", r"C:\Programs\Ollama\Ollama.lnk")];
         let entries = vec![PinEntry::Link(r"C:\Programs\Ollama.lnk".to_string())];
-        assert_eq!(match_entries(&entries, &apps), vec![r"C:\Programs\Ollama\Ollama.lnk"]);
+        assert_eq!(
+            match_entries(&entries, &apps),
+            vec![r"C:\Programs\Ollama\Ollama.lnk"]
+        );
     }
 
     #[test]
@@ -272,13 +274,15 @@ mod tests {
             PinEntry::Link(link.to_string()),
             // Not installed here, so it must drop out.
             PinEntry::Link(
-                "%ALLUSERSPROFILE%\\Microsoft\\Windows\\Start Menu\\Programs\\Gone.lnk"
-                    .to_string(),
+                "%ALLUSERSPROFILE%\\Microsoft\\Windows\\Start Menu\\Programs\\Gone.lnk".to_string(),
             ),
         ];
         let keys = match_entries(&entries, &apps);
         assert_eq!(keys.len(), 2);
-        assert_eq!(keys[0], "apps:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        assert_eq!(
+            keys[0],
+            "apps:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        );
         assert!(keys[1].starts_with(&profile));
         assert!(keys[1].ends_with("Visual Studio Code.lnk"));
     }

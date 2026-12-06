@@ -36,9 +36,15 @@ pub(crate) enum Item {
         expanded: bool,
     },
     /// A pinned folder in the fixed Pinned grid; its apps open in a flyout.
-    PinFolder { name: String, apps: Vec<usize> },
+    PinFolder {
+        name: String,
+        apps: Vec<usize>,
+    },
     /// A category card in the Category view: a 2x2 preview and a name.
-    Category { name: String, apps: Vec<usize> },
+    Category {
+        name: String,
+        apps: Vec<usize>,
+    },
 }
 
 /// A resolved pinned entry: an app, or a folder of apps, in grid order.
@@ -92,6 +98,15 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// A plan with no rows, used while a tab page is showing.
+    pub(crate) fn empty() -> Self {
+        Self {
+            rows: Vec::new(),
+            pinned_total: 0,
+            pinned_rows: 0,
+        }
+    }
+
     pub(crate) fn build(
         results: &[usize],
         apps: &[AppEntry],
@@ -233,7 +248,10 @@ impl Plan {
             ViewMode::Category => {
                 let mut buckets: BTreeMap<Category, Vec<usize>> = BTreeMap::new();
                 for &index in results {
-                    buckets.entry(apps[index].category()).or_default().push(index);
+                    buckets
+                        .entry(apps[index].category())
+                        .or_default()
+                        .push(index);
                 }
 
                 let mut groups: Vec<(Category, Vec<usize>)> = Vec::new();
@@ -372,9 +390,17 @@ mod tests {
     use super::*;
     use crate::apps::Target;
 
+    fn app_at(plan: &Plan, position: usize) -> usize {
+        match plan.item_at(position) {
+            Some(Item::App(index)) => *index,
+            _ => panic!("expected an app at {position}"),
+        }
+    }
+
     fn app(name: &str) -> AppEntry {
         AppEntry {
             name: name.to_string(),
+            name_lower: name.to_lowercase(),
             key: name.to_string(),
             folder: None,
             target: Target::Aumid(name.to_string()),
@@ -397,15 +423,7 @@ mod tests {
 
     fn build(apps: &[AppEntry], mode: ViewMode) -> Plan {
         let results: Vec<usize> = (0..apps.len()).collect();
-        Plan::build(
-            &results,
-            apps,
-            mode,
-            &[],
-            false,
-            &HashSet::new(),
-            false,
-        )
+        Plan::build(&results, apps, mode, &[], false, &HashSet::new(), false)
     }
 
     fn names(plan: &Plan, apps: &[AppEntry]) -> Vec<String> {
@@ -442,9 +460,9 @@ mod tests {
 
         // Down from Alpha lands on Beta, not on the "B" header row.
         let next = plan.vertical(0, 1);
-        assert_eq!(apps[plan.app_at_for_test(next)].name, "Beta");
+        assert_eq!(apps[app_at(&plan, next)].name, "Beta");
         let third = plan.vertical(next, 1);
-        assert_eq!(apps[plan.app_at_for_test(third)].name, "Bravo");
+        assert_eq!(apps[app_at(&plan, third)].name, "Bravo");
     }
 
     #[test]
@@ -528,7 +546,11 @@ mod tests {
         assert_eq!(headers(&plan), vec!["A", "W"]);
         assert!(matches!(plan.item_at(0), Some(Item::App(_))));
         match plan.item_at(1) {
-            Some(Item::Folder { name, count, expanded }) => {
+            Some(Item::Folder {
+                name,
+                count,
+                expanded,
+            }) => {
                 assert_eq!(name, "Windows Tools");
                 assert_eq!(*count, 2);
                 assert!(!expanded);
@@ -537,16 +559,5 @@ mod tests {
         }
         // Collapsed folders hide their apps.
         assert_eq!(names(&plan, &apps), vec!["Alpha"]);
-    }
-}
-
-impl Plan {
-    /// Test helper: the app index at a position.
-    #[cfg(test)]
-    fn app_at_for_test(&self, position: usize) -> usize {
-        match self.item_at(position) {
-            Some(Item::App(index)) => *index,
-            _ => panic!("expected an app at {position}"),
-        }
     }
 }

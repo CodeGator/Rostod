@@ -79,7 +79,11 @@ pub(crate) fn themes_page(
                 })
                 .stroke(Stroke::new(
                     1.0_f32,
-                    if automatic { theme.accent } else { theme.border },
+                    if automatic {
+                        theme.accent
+                    } else {
+                        theme.border
+                    },
                 ))
                 .rounding(Rounding::same(10.0))
                 .min_size(Vec2::new(0.0, 20.0)),
@@ -152,11 +156,11 @@ pub(crate) fn keys_page(
             pretty_hotkey(hotkey.as_str())
         };
         let field = ui.add(
-            egui::Button::new(
-                RichText::new(label)
-                    .size(12.0)
-                    .color(if *recording { theme.accent } else { theme.text }),
-            )
+            egui::Button::new(RichText::new(label).size(12.0).color(if *recording {
+                theme.accent
+            } else {
+                theme.text
+            }))
             .fill(if *recording {
                 theme.selection_fill()
             } else {
@@ -266,7 +270,11 @@ pub(crate) fn close_button(ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
     let d = 4.0;
     let stroke = Stroke::new(
         1.2_f32,
-        if response.hovered() { theme.text } else { theme.dim },
+        if response.hovered() {
+            theme.text
+        } else {
+            theme.dim
+        },
     );
     ui.painter().line_segment(
         [
@@ -289,12 +297,18 @@ pub(crate) fn close_button(ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
 }
 
 /// One entry in the Preferences category list.
-pub(crate) fn nav_item(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> egui::Response {
+pub(crate) fn nav_item(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    active: bool,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(98.0, 24.0), Sense::click());
     let rounding = Rounding::same(6.0);
 
     if active {
-        ui.painter().rect_filled(rect, rounding, theme.selection_fill());
+        ui.painter()
+            .rect_filled(rect, rounding, theme.selection_fill());
     } else if response.hovered() {
         ui.painter().rect_filled(rect, rounding, theme.hover);
     }
@@ -339,7 +353,12 @@ pub(crate) fn pref_section(
 }
 
 /// A settings row: label on the left, control right-aligned.
-pub(crate) fn pref_row(ui: &mut egui::Ui, theme: &Theme, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn pref_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(12.0).color(theme.text));
         ui.with_layout(Layout::right_to_left(Align::Center), add);
@@ -347,7 +366,12 @@ pub(crate) fn pref_row(ui: &mut egui::Ui, theme: &Theme, label: &str, add: impl 
 }
 
 /// A small gear, drawn rather than relying on a glyph being present.
-pub(crate) fn gear_button(ui: &mut egui::Ui, theme: &Theme, open: bool, size: f32) -> egui::Response {
+pub(crate) fn gear_button(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    open: bool,
+    size: f32,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size + 6.0), Sense::click());
     let center = rect.center();
     let color = if open || response.hovered() {

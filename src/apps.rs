@@ -34,6 +34,8 @@ pub enum Target {
 #[derive(Clone, Debug)]
 pub struct AppEntry {
     pub name: String,
+    /// `name` lowercased once, for search and filtering.
+    pub name_lower: String,
     /// Stable identity, used to attach the extracted icon.
     pub key: String,
     /// Top-level Start Menu folder the shortcut lives in, if any.
@@ -167,8 +169,14 @@ fn shortcut_roots() -> Vec<PathBuf> {
             }
         }
     };
-    push(std::env::var("ProgramData").ok(), "Microsoft/Windows/Start Menu/Programs");
-    push(std::env::var("AppData").ok(), "Microsoft/Windows/Start Menu/Programs");
+    push(
+        std::env::var("ProgramData").ok(),
+        "Microsoft/Windows/Start Menu/Programs",
+    );
+    push(
+        std::env::var("AppData").ok(),
+        "Microsoft/Windows/Start Menu/Programs",
+    );
     push(
         std::env::var("LOCALAPPDATA").ok(),
         "Microsoft/Windows/Application Shortcuts",
@@ -216,6 +224,7 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<AppEntry>, folder: Option<&st
         }
         out.push(AppEntry {
             name: name.to_string(),
+            name_lower: name.to_lowercase(),
             key: path.to_string_lossy().to_string(),
             folder: folder.map(|name| name.to_string()),
             target: Target::Shortcut(path),
@@ -231,15 +240,8 @@ fn is_noise(name: &str) -> bool {
 fn uwp_apps() -> Vec<AppEntry> {
     let script = r#"$OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { if ($_.AppID -like '*!*') { "$($_.Name)|$($_.AppID)" } }"#;
 
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
+    let output = Command::new(crate::sys::system32("powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
@@ -258,6 +260,7 @@ fn uwp_apps() -> Vec<AppEntry> {
             }
             Some(AppEntry {
                 name: name.to_string(),
+                name_lower: name.to_lowercase(),
                 key: format!("apps:{aumid}"),
                 folder: None,
                 target: Target::Aumid(aumid.to_string()),
@@ -269,7 +272,7 @@ fn uwp_apps() -> Vec<AppEntry> {
 /// Launch an app. `explorer.exe` goes through the shell, so shortcuts resolve
 /// their own targets and `shell:AppsFolder` opens Store apps.
 pub fn launch(entry: &AppEntry) -> std::io::Result<()> {
-    let mut command = Command::new("explorer.exe");
+    let mut command = Command::new(crate::sys::system32("explorer.exe"));
     match &entry.target {
         Target::Shortcut(path) => {
             command.arg(path);
@@ -322,52 +325,242 @@ impl Category {
 }
 
 const CATEGORY_WORDS: &[(Category, &[&str])] = &[
-    (Category::Developer, &[
-        "visual studio", "code", "cursor", "android studio", "docker", "python", "anaconda",
-        "conda", "powershell", "command prompt", "terminal", "sql", "database", "debug",
-        "blend", "kicad", "arduino", "postman", "devenv", "cmake", "unity", "unreal",
-        "x64", "x86", "cross tools", "package manager", "verifier", "tuning advisor",
-        "deployment wizard", "developer", "sdk", "compiler", "git", "github", "node",
-        "ollama", "rustrover", "fiddler", "orca", "justassembly", "justdecompile",
-        "development kit", "cert kit", "vmcreate", "pcb editor", "schematic editor",
-        "gerber", "drawing sheet", "freecad", "gpuview", "wsl", "performance toolkit",
-        "sample desktop apps", "tools for desktop apps", "tools for uwp apps",
-        "sample uwp apps", "inno setup",
-    ]),
-    (Category::Office, &[
-        "word", "excel", "outlook", "powerpoint", "onenote", "teams", "notion", "acrobat",
-        "pdf", "office", "calendar", "mail", "scrivener",
-    ]),
-    (Category::Internet, &[
-        "edge", "chrome", "firefox", "browser", "discord", "slack", "zoom", "telegram",
-        "whatsapp", "thunderbird",
-    ]),
-    (Category::Media, &[
-        "vlc", "spotify", "photos", "media", "obs", "audacity", "premiere", "photoshop",
-        "gimp", "paint", "camera", "record", "music", "video", "player", "craft",
-        "guitar", "hx edit",
-    ]),
-    (Category::Games, &[
-        "steam", "epic games", "battle.net", "minecraft", "game", "launcher", "gog",
-        "vortex", "fallout",
-    ]),
-    (Category::System, &[
-        "settings", "control panel", "disk", "device manager", "services", "registry",
-        "administrative", "task manager", "cleanup", "dfrgui", "defrag", "event viewer",
-        "performance", "update", "backup", "security", "hyper-v", "resource monitor",
-        "task scheduler", "system configuration", "system information", "print management",
-        "recovery", "remote desktop", "iscsi", "odbc", "magnify", "narrator", "voice access",
-        "live captions", "livecaptions", "fax", "on-screen keyboard", "diagnostic",
-        "computer management", "voiceaccess",
-    ]),
-    (Category::Utilities, &[
-        "calculator", "notepad", "character map", "snipping", "explorer", "clock", "weather",
-        "store", "zip", "rar", "bestcrypt", "key manager", "shell", "onedrive", "synology",
-        "image converter", "run",
-    ]),
+    (
+        Category::Developer,
+        &[
+            "visual studio",
+            "code",
+            "cursor",
+            "android studio",
+            "docker",
+            "python",
+            "anaconda",
+            "conda",
+            "powershell",
+            "command prompt",
+            "terminal",
+            "sql",
+            "database",
+            "debug",
+            "blend",
+            "kicad",
+            "arduino",
+            "postman",
+            "devenv",
+            "cmake",
+            "unity",
+            "unreal",
+            "x64",
+            "x86",
+            "cross tools",
+            "package manager",
+            "verifier",
+            "tuning advisor",
+            "deployment wizard",
+            "developer",
+            "sdk",
+            "compiler",
+            "git",
+            "github",
+            "node",
+            "ollama",
+            "rustrover",
+            "fiddler",
+            "orca",
+            "justassembly",
+            "justdecompile",
+            "development kit",
+            "cert kit",
+            "vmcreate",
+            "pcb editor",
+            "schematic editor",
+            "gerber",
+            "drawing sheet",
+            "freecad",
+            "gpuview",
+            "wsl",
+            "performance toolkit",
+            "sample desktop apps",
+            "tools for desktop apps",
+            "tools for uwp apps",
+            "sample uwp apps",
+            "inno setup",
+        ],
+    ),
+    (
+        Category::Office,
+        &[
+            "word",
+            "excel",
+            "outlook",
+            "powerpoint",
+            "onenote",
+            "teams",
+            "notion",
+            "acrobat",
+            "pdf",
+            "office",
+            "calendar",
+            "mail",
+            "scrivener",
+        ],
+    ),
+    (
+        Category::Internet,
+        &[
+            "edge",
+            "chrome",
+            "firefox",
+            "browser",
+            "discord",
+            "slack",
+            "zoom",
+            "telegram",
+            "whatsapp",
+            "thunderbird",
+        ],
+    ),
+    (
+        Category::Media,
+        &[
+            "vlc",
+            "spotify",
+            "photos",
+            "media",
+            "obs",
+            "audacity",
+            "premiere",
+            "photoshop",
+            "gimp",
+            "paint",
+            "camera",
+            "record",
+            "music",
+            "video",
+            "player",
+            "craft",
+            "guitar",
+            "hx edit",
+        ],
+    ),
+    (
+        Category::Games,
+        &[
+            "steam",
+            "epic games",
+            "battle.net",
+            "minecraft",
+            "game",
+            "launcher",
+            "gog",
+            "vortex",
+            "fallout",
+        ],
+    ),
+    (
+        Category::System,
+        &[
+            "settings",
+            "control panel",
+            "disk",
+            "device manager",
+            "services",
+            "registry",
+            "administrative",
+            "task manager",
+            "cleanup",
+            "dfrgui",
+            "defrag",
+            "event viewer",
+            "performance",
+            "update",
+            "backup",
+            "security",
+            "hyper-v",
+            "resource monitor",
+            "task scheduler",
+            "system configuration",
+            "system information",
+            "print management",
+            "recovery",
+            "remote desktop",
+            "iscsi",
+            "odbc",
+            "magnify",
+            "narrator",
+            "voice access",
+            "live captions",
+            "livecaptions",
+            "fax",
+            "on-screen keyboard",
+            "diagnostic",
+            "computer management",
+            "voiceaccess",
+        ],
+    ),
+    (
+        Category::Utilities,
+        &[
+            "calculator",
+            "notepad",
+            "character map",
+            "snipping",
+            "explorer",
+            "clock",
+            "weather",
+            "store",
+            "zip",
+            "rar",
+            "bestcrypt",
+            "key manager",
+            "shell",
+            "onedrive",
+            "synology",
+            "image converter",
+            "run",
+        ],
+    ),
 ];
 
 /// Loose subsequence match with bonuses for word starts and consecutive runs.
+/// `haystack` must already be lowercase; callers keep that form on the entry.
+pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<f32> {
+    if needle.is_empty() {
+        return Some(0.0);
+    }
+    let hay: Vec<char> = haystack.chars().collect();
+    let mut score = 0.0f32;
+    let mut streak = 0.0f32;
+    let mut cursor = 0usize;
+
+    for want in needle.to_lowercase().chars() {
+        if want.is_whitespace() {
+            continue;
+        }
+        let mut matched = false;
+        while cursor < hay.len() {
+            let current = hay[cursor];
+            cursor += 1;
+            if current == want {
+                score += 1.0 + streak * 2.0;
+                streak += 1.0;
+                if cursor == 1 || hay[cursor - 2] == ' ' || hay[cursor - 2] == '-' {
+                    score += 3.0;
+                }
+                matched = true;
+                break;
+            }
+            streak = 0.0;
+        }
+        if !matched {
+            return None;
+        }
+    }
+
+    // Prefer tighter, shorter names among equal matches.
+    Some(score - hay.len() as f32 * 0.02)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,41 +598,4 @@ mod tests {
         assert_eq!(first, second);
         std::fs::remove_dir_all(&dir).unwrap();
     }
-}
-
-pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<f32> {
-    if needle.is_empty() {
-        return Some(0.0);
-    }
-    let hay: Vec<char> = haystack.to_lowercase().chars().collect();
-    let mut score = 0.0f32;
-    let mut streak = 0.0f32;
-    let mut cursor = 0usize;
-
-    for want in needle.to_lowercase().chars() {
-        if want.is_whitespace() {
-            continue;
-        }
-        let mut matched = false;
-        while cursor < hay.len() {
-            let current = hay[cursor];
-            cursor += 1;
-            if current == want {
-                score += 1.0 + streak * 2.0;
-                streak += 1.0;
-                if cursor == 1 || hay[cursor - 2] == ' ' || hay[cursor - 2] == '-' {
-                    score += 3.0;
-                }
-                matched = true;
-                break;
-            }
-            streak = 0.0;
-        }
-        if !matched {
-            return None;
-        }
-    }
-
-    // Prefer tighter, shorter names among equal matches.
-    Some(score - hay.len() as f32 * 0.02)
 }

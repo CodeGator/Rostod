@@ -52,7 +52,11 @@ fn scan() -> Uninstallers {
                 // it asks before removing anything.
                 let plain: String = key.get_value("UninstallString").unwrap_or_default();
                 let quiet: String = key.get_value("QuietUninstallString").unwrap_or_default();
-                let command = if plain.trim().is_empty() { quiet } else { plain };
+                let command = if plain.trim().is_empty() {
+                    quiet
+                } else {
+                    plain
+                };
                 if command.trim().is_empty() {
                     continue;
                 }
@@ -161,7 +165,9 @@ fn powershell(script: &str) -> bool {
 }
 
 fn run(program: &str, args: &[String]) -> bool {
-    Command::new(program)
+    // Every caller names a System32 tool; resolve it so a planted executable
+    // beside Rostod is never picked up by CreateProcess.
+    Command::new(crate::sys::system32(program))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()

@@ -31,8 +31,8 @@ pub fn current() -> bool {
 
 /// Add or remove the sign-in entry for the running copy of Rostod.
 pub fn set(on: bool) -> std::io::Result<()> {
-    let run = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)?;
+    let run =
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)?;
     if on {
         let exe = std::env::current_exe()?;
         run.set_value(VALUE, &format!("\"{}\" {STARTUP_ARG}", exe.display()))
@@ -74,10 +74,7 @@ mod tests {
             "\"c:\\program files\\rostod\\ROSTOD.EXE\" --startup",
             exe
         ));
-        assert!(!points_at(
-            "\"C:\\Elsewhere\\rostod.exe\" --startup",
-            exe
-        ));
+        assert!(!points_at("\"C:\\Elsewhere\\rostod.exe\" --startup", exe));
     }
 
     #[test]

@@ -76,12 +76,7 @@ impl Theme {
     }
 
     pub fn accent_alpha(&self, alpha: u8) -> Color32 {
-        Color32::from_rgba_unmultiplied(
-            self.accent.r(),
-            self.accent.g(),
-            self.accent.b(),
-            alpha,
-        )
+        Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), alpha)
     }
 
     /// Accent adjusted for legibility on a light surface (e.g. yellow accents).
@@ -105,7 +100,10 @@ impl Theme {
     }
 
     pub fn selection_stroke(&self) -> Stroke {
-        Stroke::new(1.0_f32, self.accent_alpha(if self.dark { 210 } else { 170 }))
+        Stroke::new(
+            1.0_f32,
+            self.accent_alpha(if self.dark { 210 } else { 170 }),
+        )
     }
 
     /// Push the theme into egui's widget styling.

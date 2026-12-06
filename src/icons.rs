@@ -12,7 +12,7 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
-    DIB_RGB_COLORS, HGDIOBJ, HBITMAP,
+    DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
@@ -145,16 +145,20 @@ fn read_cached(path: &Path, stamp: u64) -> Option<ColorImage> {
     }
     let width = u32::from_le_bytes(data[12..16].try_into().ok()?) as usize;
     let height = u32::from_le_bytes(data[16..20].try_into().ok()?) as usize;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || width > 512 || height > 512 {
         return None;
     }
 
     let bytes = &data[20..];
-    if bytes.len() != width * height * 4 {
+    let expected = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))?;
+    if bytes.len() != expected {
         return None;
     }
-    let pixels = bytes
-        .chunks_exact(4)
+    let (pixels, _) = bytes.as_chunks::<4>();
+    let pixels = pixels
+        .iter()
         .map(|pixel| Color32::from_rgba_premultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
         .collect();
 
@@ -224,14 +228,16 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
         return Err(format!("bad bitmap size {width}x{height}"));
     }
 
-    let mut info = BITMAPINFO::default();
-    info.bmiHeader = BITMAPINFOHEADER {
-        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: width,
-        biHeight: -height, // top-down rows
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: 0, // BI_RGB
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // top-down rows
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0, // BI_RGB
+            ..Default::default()
+        },
         ..Default::default()
     };
 
@@ -252,19 +258,20 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
     }
 
     // The DIB is BGRA; egui wants RGBA.
-    for pixel in pixels.chunks_exact_mut(4) {
+    let (quads, _) = pixels.as_chunks_mut::<4>();
+    for pixel in quads.iter_mut() {
         pixel.swap(0, 2);
     }
 
     // Some shell bitmaps come back without an alpha channel.
-    if !pixels.chunks_exact(4).any(|pixel| pixel[3] != 0) {
-        for pixel in pixels.chunks_exact_mut(4) {
+    if !quads.iter().any(|pixel| pixel[3] != 0) {
+        for pixel in quads.iter_mut() {
             pixel[3] = 255;
         }
     }
 
     // Premultiplied pixels never exceed their alpha; straight ones can.
-    let straight = pixels.chunks_exact(4).any(|pixel| {
+    let straight = quads.iter().any(|pixel| {
         pixel[3] > 0 && pixel[3] < 255 && pixel[0].max(pixel[1]).max(pixel[2]) > pixel[3]
     });
 

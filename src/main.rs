@@ -13,6 +13,8 @@ mod settings;
 mod single;
 mod startup;
 mod sync;
+mod sys;
+mod tabs;
 mod theme;
 mod tray;
 
@@ -66,7 +68,11 @@ fn main() -> eframe::Result<()> {
                 }
                 Err(reason) => {
                     missing += 1;
-                    println!("none  {:<40} {reason}  [{}]", entry.name, entry.parsing_name());
+                    println!(
+                        "none  {:<40} {reason}  [{}]",
+                        entry.name,
+                        entry.parsing_name()
+                    );
                 }
             }
         }
