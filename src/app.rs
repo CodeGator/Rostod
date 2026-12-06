@@ -52,15 +52,6 @@ const ACCENTS: [(&str, u8, u8, u8); 8] = [
     ("767676", 0x76, 0x76, 0x76),
 ];
 
-/// Shortcuts offered for summoning the panel.
-const HOTKEY_CHOICES: [(&str, &str); 5] = [
-    ("ctrl+alt+space", "Ctrl + Alt + Space"),
-    ("ctrl+shift+space", "Ctrl + Shift + Space"),
-    ("ctrl+alt+r", "Ctrl + Alt + R"),
-    ("ctrl+alt+o", "Ctrl + Alt + O"),
-    ("ctrl+shift+r", "Ctrl + Shift + R"),
-];
-
 /// Pages of the Preferences window, one pane each.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum PrefPage {
@@ -489,6 +480,10 @@ pub struct RostodApp {
     pref_page: PrefPage,
     /// The registered global summon shortcut, if one took.
     hotkey: Option<HotKey>,
+    /// Whether the Key bindings page is waiting for a key press.
+    recording_hotkey: bool,
+    /// Why the last press could not be used as a shortcut.
+    hotkey_note: Option<String>,
     folders_expanded: HashSet<String>,
     settings: Settings,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
@@ -597,6 +592,8 @@ impl RostodApp {
             preferences_opened: Instant::now(),
             pref_page: PrefPage::General,
             hotkey,
+            recording_hotkey: false,
+            hotkey_note: None,
             folders_expanded: HashSet::new(),
             settings,
             store_rx: Some(apps::spawn_uwp_lookup()),
@@ -806,6 +803,15 @@ impl RostodApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context, plan: &Plan) {
+        // Recording only lives while the settings page is open.
+        if self.recording_hotkey && !self.preferences_open {
+            self.recording_hotkey = false;
+            self.hotkey_note = None;
+        }
+        // A shortcut being recorded belongs to the settings page, not the panel.
+        if self.recording_hotkey {
+            return;
+        }
         let count = plan.len();
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1742,20 +1748,31 @@ impl RostodApp {
         ))
     }
 
-    /// Register whatever shortcut the settings now hold.
-    fn apply_hotkey(&mut self) {
+    /// Register whatever shortcut the settings now hold, keeping the old one
+    /// registered if the new one is refused.
+    fn apply_hotkey(&mut self) -> bool {
         let Some(manager) = self._hotkey_manager.as_ref() else {
-            return;
+            return false;
         };
         let Some(fresh) = hotkey_from_text(&self.settings.hotkey) else {
-            return;
+            return false;
         };
-        if let Some(old) = self.hotkey.take() {
-            let _ = manager.unregister(old);
+        if self.hotkey == Some(fresh) {
+            self.hotkey_ok = true;
+            return true;
         }
-        self.hotkey_ok = manager.register(fresh).is_ok();
-        if self.hotkey_ok {
-            self.hotkey = Some(fresh);
+        match manager.register(fresh) {
+            Ok(()) => {
+                if let Some(old) = self.hotkey.replace(fresh) {
+                    let _ = manager.unregister(old);
+                }
+                self.hotkey_ok = true;
+                true
+            }
+            Err(_) => {
+                self.hotkey_ok = false;
+                false
+            }
         }
     }
 
@@ -1953,6 +1970,8 @@ impl RostodApp {
                                                     &strong,
                                                     &mut hotkey_choice,
                                                     self.hotkey_ok,
+                                                    &mut self.recording_hotkey,
+                                                    &mut self.hotkey_note,
                                                 );
                                             }
                                         }
@@ -2031,9 +2050,23 @@ impl RostodApp {
             self.theme.apply(ctx);
         }
         if hotkey_choice != self.settings.hotkey {
+            let previous = self.settings.hotkey.clone();
             self.settings.hotkey = hotkey_choice;
-            settings::save(&self.settings);
-            self.apply_hotkey();
+            if self.apply_hotkey() {
+                settings::save(&self.settings);
+                self.hotkey_note = None;
+            } else {
+                // Keep the shortcut that works rather than saving one that does not.
+                self.settings.hotkey = previous;
+                self.hotkey_ok = self.hotkey.is_some();
+                self.hotkey_note = Some("That combination is taken by another app.".to_string());
+            }
+        }
+        if self.recording_hotkey {
+            // The panel must not act on the keys being recorded, and the search
+            // field must not swallow them either.
+            self.search_focused = false;
+            ctx.memory_mut(|memory| memory.stop_text_input());
         }
         if self.preferences_opened.elapsed() > Duration::from_millis(150)
             && ctx.input(|input| input.pointer.any_pressed())
@@ -2414,6 +2447,45 @@ mod tests {
             folder: Some(folder.to_string()),
             ..app(name)
         }
+    }
+
+    fn pressed(ctrl: bool, alt: bool, shift: bool) -> egui::Modifiers {
+        egui::Modifiers {
+            alt,
+            ctrl,
+            shift,
+            mac_cmd: false,
+            command: ctrl,
+        }
+    }
+
+    #[test]
+    fn a_captured_press_becomes_a_registrable_shortcut() {
+        let text = hotkey_text(&pressed(true, true, false), egui::Key::R).unwrap();
+        assert_eq!(text, "ctrl+alt+r");
+        assert!(hotkey_from_text(&text).is_some());
+        assert_eq!(pretty_hotkey(&text), "Ctrl + Alt + R");
+
+        for key in [
+            egui::Key::Space,
+            egui::Key::Enter,
+            egui::Key::Tab,
+            egui::Key::Num0,
+            egui::Key::Num9,
+            egui::Key::F1,
+            egui::Key::F12,
+        ] {
+            let text = hotkey_text(&pressed(true, false, true), key).unwrap();
+            assert!(text.starts_with("ctrl+shift+"), "{text}");
+            assert!(hotkey_from_text(&text).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_press_without_ctrl_or_alt_is_refused() {
+        assert!(hotkey_text(&pressed(false, false, false), egui::Key::R).is_none());
+        assert!(hotkey_text(&pressed(false, false, true), egui::Key::R).is_none());
+        assert!(hotkey_text(&pressed(true, true, false), egui::Key::ArrowDown).is_none());
     }
 
     fn headers(plan: &Plan) -> Vec<String> {
@@ -2799,6 +2871,86 @@ fn code_for(name: &str) -> Option<Code> {
     })
 }
 
+/// `ctrl+alt+r` from a captured press, when it can be a global shortcut.
+fn hotkey_text(modifiers: &egui::Modifiers, key: egui::Key) -> Option<String> {
+    // Without Ctrl or Alt a global shortcut would swallow ordinary typing.
+    if !(modifiers.ctrl || modifiers.alt) {
+        return None;
+    }
+    let name = hotkey_key_name(key)?;
+    let mut parts = Vec::with_capacity(4);
+    if modifiers.ctrl {
+        parts.push("ctrl");
+    }
+    if modifiers.alt {
+        parts.push("alt");
+    }
+    if modifiers.shift {
+        parts.push("shift");
+    }
+    parts.push(name);
+    Some(parts.join("+"))
+}
+
+/// The name `code_for` and `hotkey_from_text` know a key by, if any.
+fn hotkey_key_name(key: egui::Key) -> Option<&'static str> {
+    use egui::Key;
+    Some(match key {
+        Key::Space => "space",
+        Key::Enter => "enter",
+        Key::Tab => "tab",
+        Key::A => "a",
+        Key::B => "b",
+        Key::C => "c",
+        Key::D => "d",
+        Key::E => "e",
+        Key::F => "f",
+        Key::G => "g",
+        Key::H => "h",
+        Key::I => "i",
+        Key::J => "j",
+        Key::K => "k",
+        Key::L => "l",
+        Key::M => "m",
+        Key::N => "n",
+        Key::O => "o",
+        Key::P => "p",
+        Key::Q => "q",
+        Key::R => "r",
+        Key::S => "s",
+        Key::T => "t",
+        Key::U => "u",
+        Key::V => "v",
+        Key::W => "w",
+        Key::X => "x",
+        Key::Y => "y",
+        Key::Z => "z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        Key::F1 => "f1",
+        Key::F2 => "f2",
+        Key::F3 => "f3",
+        Key::F4 => "f4",
+        Key::F5 => "f5",
+        Key::F6 => "f6",
+        Key::F7 => "f7",
+        Key::F8 => "f8",
+        Key::F9 => "f9",
+        Key::F10 => "f10",
+        Key::F11 => "f11",
+        Key::F12 => "f12",
+        _ => return None,
+    })
+}
+
 /// The Themes page: light/dark override plus accent swatches.
 fn themes_page(
     ui: &mut egui::Ui,
@@ -2865,28 +3017,81 @@ fn keys_page(
     strong: &FontFamily,
     hotkey: &mut String,
     registered: bool,
+    recording: &mut bool,
+    note: &mut Option<String>,
 ) {
     pref_section(ui, theme, strong, "Global shortcut", true);
     pref_row(ui, theme, "Show Rostod", |ui| {
-        egui::ComboBox::from_id_salt("rostod_hotkey")
-            .selected_text(RichText::new(pretty_hotkey(hotkey.as_str())).size(12.0))
-            .width(150.0)
-            .show_ui(ui, |ui| {
-                for (value, label) in HOTKEY_CHOICES {
-                    ui.selectable_value(hotkey, value.to_string(), label);
-                }
+        let label = if *recording {
+            "Press keys…".to_string()
+        } else {
+            pretty_hotkey(hotkey.as_str())
+        };
+        let field = ui.add(
+            egui::Button::new(
+                RichText::new(label)
+                    .size(12.0)
+                    .color(if *recording { theme.accent } else { theme.text }),
+            )
+            .fill(if *recording {
+                theme.selection_fill()
+            } else {
+                Color32::TRANSPARENT
+            })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if *recording {
+                    theme.accent
+                } else {
+                    theme.border
+                },
+            ))
+            .rounding(Rounding::same(6.0))
+            .min_size(Vec2::new(150.0, 22.0)),
+        );
+        if field.clicked() {
+            *recording = !*recording;
+            *note = None;
+        }
+
+        if *recording {
+            // Read the raw events: nothing in the panel should own this press.
+            let pressed = ui.input(|i| {
+                i.events.iter().find_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } => Some((*key, *modifiers)),
+                    _ => None,
+                })
             });
+            if let Some((key, modifiers)) = pressed {
+                if key == egui::Key::Escape {
+                    *recording = false;
+                } else if let Some(text) = hotkey_text(&modifiers, key) {
+                    *hotkey = text;
+                    *recording = false;
+                    *note = None;
+                } else {
+                    *note = Some(
+                        "Hold Ctrl or Alt, then a letter, number, F-key, Space, Enter or Tab."
+                            .to_string(),
+                    );
+                }
+            }
+        }
     });
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(if registered {
-            "Works from any app, even while the panel is hidden."
-        } else {
-            "That shortcut is already taken by another app."
-        })
-        .size(10.5)
-        .color(theme.dim),
-    );
+    let message = match (note.as_ref(), *recording, registered) {
+        (Some(text), _, _) => text.clone(),
+        (None, true, _) => "Press the keys now; Esc cancels.".to_string(),
+        (None, false, true) => "Click the shortcut, then press the keys you want.".to_string(),
+        (None, false, false) => "That shortcut is already taken by another app.".to_string(),
+    };
+    ui.label(RichText::new(message).size(10.5).color(theme.dim));
 
     pref_section(ui, theme, strong, "In the panel", false);
     for (keys, action) in [
