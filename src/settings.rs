@@ -178,6 +178,14 @@ pub enum Pin {
     Folder { name: String, apps: Vec<String> },
 }
 
+/// A named page of apps, shown beside Start in its own tab.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Tab {
+    pub name: String,
+    /// App keys, in the order they were added.
+    pub apps: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub view: ViewMode,
@@ -195,6 +203,8 @@ pub struct Settings {
     pub hotkey: String,
     /// Pinned entries in grid order.
     pub pins: Vec<Pin>,
+    /// Extra tabs after Start, in strip order.
+    pub tabs: Vec<Tab>,
 }
 
 impl Default for Settings {
@@ -208,11 +218,31 @@ impl Default for Settings {
             accent: None,
             hotkey: DEFAULT_HOTKEY.to_string(),
             pins: Vec::new(),
+            tabs: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// Add an app to a tab, if it is not in it already.
+    pub fn tab_add_app(&mut self, tab: usize, key: &str) -> bool {
+        let Some(tab) = self.tabs.get_mut(tab) else {
+            return false;
+        };
+        if tab.apps.iter().any(|member| member == key) {
+            return false;
+        }
+        tab.apps.push(key.to_string());
+        true
+    }
+
+    /// Take an app out of a tab.
+    pub fn tab_remove_app(&mut self, tab: usize, key: &str) {
+        if let Some(tab) = self.tabs.get_mut(tab) {
+            tab.apps.retain(|member| member != key);
+        }
+    }
+
     /// Whether the app is pinned, either on its own or inside a folder.
     pub fn is_pinned(&self, key: &str) -> bool {
         self.pins.iter().any(|pin| match pin {
@@ -424,6 +454,18 @@ fn parse(text: &str) -> Settings {
             if !value.is_empty() {
                 settings.pins.push(Pin::App(value.to_string()));
             }
+        } else if let Some(value) = line.strip_prefix("tab=") {
+            let mut parts = value.split('\t');
+            let name = parts.next().unwrap_or("Tab").trim().to_string();
+            if !name.is_empty() {
+                settings.tabs.push(Tab {
+                    name,
+                    apps: parts
+                        .filter(|key| !key.is_empty())
+                        .map(|key| key.to_string())
+                        .collect(),
+                });
+            }
         } else if let Some(value) = line.strip_prefix("folder=") {
             let mut parts = value.split('\t');
             let name = parts.next().unwrap_or("Folder");
@@ -458,6 +500,9 @@ fn render(settings: &Settings) -> String {
         settings.accent.as_deref().unwrap_or("system")
     ));
     out.push_str(&format!("hotkey={}\n", settings.hotkey));
+    for tab in &settings.tabs {
+        out.push_str(&format!("tab={}\t{}\n", tab.name, tab.apps.join("\t")));
+    }
     for pin in &settings.pins {
         match pin {
             Pin::App(key) => out.push_str(&format!("pin={key}\n")),
@@ -472,6 +517,38 @@ fn render(settings: &Settings) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tabs_round_trip_through_the_settings_file() {
+        let mut settings = Settings::default();
+        settings.tabs.push(Tab {
+            name: "Dev".to_string(),
+            apps: vec!["code".to_string(), "git".to_string()],
+        });
+        settings.tabs.push(Tab {
+            name: "Empty".to_string(),
+            apps: Vec::new(),
+        });
+        let restored = parse(&render(&settings));
+        assert_eq!(restored.tabs, settings.tabs);
+    }
+
+    #[test]
+    fn an_app_can_sit_in_several_tabs() {
+        let mut settings = Settings::default();
+        for name in ["Dev", "Games"] {
+            settings.tabs.push(Tab {
+                name: name.to_string(),
+                apps: Vec::new(),
+            });
+        }
+        assert!(settings.tab_add_app(0, "code"));
+        assert!(settings.tab_add_app(1, "code"));
+        assert!(!settings.tab_add_app(0, "code"));
+        settings.tab_remove_app(0, "code");
+        assert!(settings.tabs[0].apps.is_empty());
+        assert_eq!(settings.tabs[1].apps, vec!["code".to_string()]);
+    }
 
     fn settings_with(keys: &[&str]) -> Settings {
         let mut settings = Settings::default();

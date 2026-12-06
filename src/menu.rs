@@ -3,12 +3,15 @@
 use eframe::egui;
 
 use crate::apps::{AppEntry, Target};
+use crate::settings::Tab;
 
 /// A right-click menu choice that changes state or hands work to the shell.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum AppCommand {
     Pin(bool),
     MoveToFront,
+    AddToTab(String),
+    RemoveFromTab,
     OpenLocation,
     RunAsAdmin,
     AppSettings,
@@ -22,6 +25,8 @@ pub(crate) fn app_menu(
     pinned: bool,
     in_pins: bool,
     can_remove: bool,
+    tabs: &[Tab],
+    in_tab: bool,
 ) -> Option<AppCommand> {
     let mut chosen = None;
     if in_pins && ui.button("Move to front").clicked() {
@@ -34,6 +39,19 @@ pub(crate) fn app_menu(
     };
     if ui.button(label).clicked() {
         chosen = Some(AppCommand::Pin(!pinned));
+    }
+    if !tabs.is_empty() {
+        ui.menu_button("Add to tab", |ui| {
+            for tab in tabs {
+                if ui.button(&tab.name).clicked() {
+                    chosen = Some(AppCommand::AddToTab(tab.name.clone()));
+                    ui.close_menu();
+                }
+            }
+        });
+    }
+    if in_tab && ui.button("Remove from tab").clicked() {
+        chosen = Some(AppCommand::RemoveFromTab);
     }
     if matches!(entry.target, Target::Shortcut(_)) {
         ui.separator();

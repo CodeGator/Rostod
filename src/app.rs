@@ -113,6 +113,10 @@ pub struct RostodApp {
     start_hidden: bool,
     folders_expanded: HashSet<String>,
     settings: Settings,
+    /// The tab being shown, or `None` for Start itself.
+    active_tab: Option<usize>,
+    /// A tab name being typed, with the tab it renames (`None` to create).
+    tab_editor: Option<(Option<usize>, String)>,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
     /// Store apps, kept so a shortcut rescan can be merged with them.
     uwp: Vec<AppEntry>,
@@ -237,6 +241,8 @@ impl RostodApp {
             start_hidden,
             folders_expanded: HashSet::new(),
             settings,
+            active_tab: None,
+            tab_editor: None,
             store_rx: Some(apps::spawn_uwp_lookup()),
             uwp: Vec::new(),
             rescan_rx: None,
@@ -334,6 +340,21 @@ impl RostodApp {
                 let key = self.apps[index].key.clone();
                 self.settings.move_to_front(&key);
                 settings::save(&self.settings);
+            }
+            AppCommand::AddToTab(name) => {
+                let key = self.apps[index].key.clone();
+                if let Some(tab) = self.settings.tabs.iter().position(|tab| tab.name == name) {
+                    if self.settings.tab_add_app(tab, &key) {
+                        settings::save(&self.settings);
+                    }
+                }
+            }
+            AppCommand::RemoveFromTab => {
+                let key = self.apps[index].key.clone();
+                if let Some(tab) = self.active_tab {
+                    self.settings.tab_remove_app(tab, &key);
+                    settings::save(&self.settings);
+                }
             }
             AppCommand::OpenLocation => {
                 let _ = context::open_location(&self.apps[index]);
@@ -559,6 +580,14 @@ impl RostodApp {
         if self.recording_hotkey {
             return;
         }
+        // A tab name being typed owns the keyboard; Escape cancels it there.
+        if self.tab_editor.is_some() {
+            return;
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Tab)) {
+            let step = if ctx.input(|i| i.modifiers.shift) { -1 } else { 1 };
+            self.cycle_tab(step);
+        }
         let count = plan.len();
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -573,6 +602,11 @@ impl RostodApp {
             } else {
                 self.hide(ctx);
             }
+        }
+
+        // A tab has no list or grid to move through.
+        if self.active_tab.is_some() {
+            return;
         }
 
         let command = ctx.input(|i| i.modifiers.command);
@@ -681,6 +715,13 @@ impl RostodApp {
             .show(ctx, |ui| {
                 ui.set_min_size(ui.available_size());
 
+                // The tab strip: Start, then the user's tabs, then `+`.
+                self.draw_tab_strip(ui, &theme);
+                ui.add_space(10.0);
+
+                if let Some(index) = self.active_tab {
+                    self.draw_tab_page(ui, index, footer_h, &theme);
+                } else {
                 // Windows' pill-shaped search field, complete with a
                 // magnifier drawn at the left.
                 let search = egui::Frame::none()
@@ -898,7 +939,15 @@ impl RostodApp {
                                                 context::uninstallable(app, &self.uninstallers);
                                             response.context_menu(|ui| {
                                                 if let Some(command) =
-                                                    app_menu(ui, app, is_pinned, false, can_remove)
+                                                    app_menu(
+                                                        ui,
+                                                        app,
+                                                        is_pinned,
+                                                        false,
+                                                        can_remove,
+                                                        &self.settings.tabs,
+                                                        false,
+                                                    )
                                                 {
                                                     actions.command = Some((index, command));
                                                 }
@@ -971,16 +1020,18 @@ impl RostodApp {
                             ui.label(RichText::new("No apps match that search").color(theme.dim));
                         }
                     });
+                }
 
                 ui.horizontal(|ui| {
                     let left = format!("Rostod  ·  {} apps", self.apps.len());
                     ui.label(RichText::new(left).size(11.0).color(theme.dim));
                     ui.add_space(14.0);
-                    ui.label(
-                        RichText::new("arrows move  ·  enter opens  ·  right-click pins")
-                            .size(11.0)
-                            .color(theme.dim),
-                    );
+                    let hint = if self.active_tab.is_some() {
+                        "click opens  ·  right-click for options"
+                    } else {
+                        "arrows move  ·  enter opens  ·  right-click pins"
+                    };
+                    ui.label(RichText::new(hint).size(11.0).color(theme.dim));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let gear = gear_button(ui, &theme, self.preferences_open, 16.0);
                         if gear.clicked() {
@@ -1030,6 +1081,234 @@ impl RostodApp {
         self.draw_letter_panel(ctx);
         self.draw_folder_overlay(ctx);
         self.draw_preferences(ctx);
+    }
+
+    /// The strip above the panel: Start, the user's tabs, and `+`.
+    fn draw_tab_strip(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let mut switch: Option<Option<usize>> = None;
+        let mut rename: Option<(Option<usize>, String)> = None;
+        let mut delete: Option<usize> = None;
+        let mut create = false;
+
+        ui.horizontal(|ui| {
+            if tab_pill(ui, theme, "Start", self.active_tab.is_none()).clicked() {
+                switch = Some(None);
+            }
+            for (index, tab) in self.settings.tabs.iter().enumerate() {
+                let active = self.active_tab == Some(index);
+                let response = tab_pill(ui, theme, &tab.name, active);
+                if response.clicked() {
+                    switch = Some(Some(index));
+                }
+                let name = tab.name.clone();
+                response.context_menu(|ui| {
+                    if ui.button("Rename").clicked() {
+                        rename = Some((Some(index), name.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("Delete").clicked() {
+                        delete = Some(index);
+                        ui.close_menu();
+                    }
+                });
+            }
+            if tab_pill(ui, theme, "+", false).clicked() {
+                create = true;
+            }
+        });
+
+        if let Some((target, mut text)) = self.tab_editor.take() {
+            let mut commit = false;
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(140.0)
+                        .hint_text("Tab name"),
+                );
+                field.request_focus();
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    commit = true;
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                if ui.button("Save").clicked() {
+                    commit = true;
+                }
+            });
+            if commit {
+                self.apply_tab_edit(target, text);
+            } else if cancel {
+                self.tab_editor = None;
+            } else {
+                self.tab_editor = Some((target, text));
+            }
+        }
+        if create {
+            self.tab_editor = Some((None, String::new()));
+        }
+        if let Some((target, name)) = rename {
+            self.tab_editor = Some((target, name));
+        }
+        if let Some(index) = delete {
+            self.settings.tabs.remove(index);
+            self.active_tab = match self.active_tab {
+                Some(active) if active == index => None,
+                Some(active) if active > index => Some(active - 1),
+                other => other,
+            };
+            settings::save(&self.settings);
+        }
+        if let Some(target) = switch {
+            self.activate_tab(target);
+        }
+    }
+
+    /// Create or rename a tab from the name being typed.
+    fn apply_tab_edit(&mut self, target: Option<usize>, name: String) {
+        let name = name.trim().to_string();
+        self.tab_editor = None;
+        if name.is_empty() {
+            return;
+        }
+        match target {
+            Some(index) => {
+                if let Some(tab) = self.settings.tabs.get_mut(index) {
+                    tab.name = name;
+                }
+            }
+            None => {
+                self.settings.tabs.push(settings::Tab {
+                    name,
+                    apps: Vec::new(),
+                });
+                self.active_tab = Some(self.settings.tabs.len() - 1);
+            }
+        }
+        settings::save(&self.settings);
+    }
+
+    /// Show Start (`None`) or one of the tabs.
+    fn activate_tab(&mut self, target: Option<usize>) {
+        if let Some(index) = target {
+            if index >= self.settings.tabs.len() {
+                return;
+            }
+        }
+        self.active_tab = target;
+        self.query.clear();
+        self.search_focused = false;
+        self.focus_search = target.is_none();
+        self.open_folder = None;
+        self.view_menu_open = false;
+        self.letter_panel = false;
+    }
+
+    /// Ctrl+Tab through Start and the tabs, wrapping at either end.
+    fn cycle_tab(&mut self, step: isize) {
+        let total = self.settings.tabs.len() + 1;
+        let current = self.active_tab.map(|index| index + 1).unwrap_or(0) as isize;
+        let next = (current + step).rem_euclid(total as isize) as usize;
+        self.activate_tab(if next == 0 { None } else { Some(next - 1) });
+    }
+
+    /// A tab's own page: large tiles, no search, no pinned block.
+    fn draw_tab_page(&mut self, ui: &mut egui::Ui, index: usize, footer_h: f32, theme: &Theme) {
+        let Some(tab) = self.settings.tabs.get(index) else {
+            self.active_tab = None;
+            return;
+        };
+        let title = tab.name.clone();
+        let keys = tab.apps.clone();
+        // Uninstalled keys stay in the settings; only live apps are counted.
+        let indices: Vec<usize> = keys
+            .iter()
+            .filter_map(|key| self.apps.iter().position(|app| &app.key == key))
+            .collect();
+        let strong = FontFamily::Name("strong".into());
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(title)
+                    .font(FontId::new(18.0, strong.clone()))
+                    .color(theme.text),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let count = indices.len();
+                ui.label(
+                    RichText::new(if count == 1 {
+                        "1 app".to_string()
+                    } else {
+                        format!("{count} apps")
+                    })
+                    .size(11.0)
+                    .color(theme.dim),
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        let mut launch: Option<usize> = None;
+        let mut command: Option<(usize, AppCommand)> = None;
+        let scroll_height = (ui.available_height() - footer_h).max(80.0);
+        let cols = 3;
+
+        egui::ScrollArea::vertical()
+            .id_salt("rostod_tab_page")
+            .max_height(scroll_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if indices.is_empty() {
+                    ui.add_space(28.0);
+                    ui.label(
+                        RichText::new(
+                            "Nothing here yet — right-click an app in Start and choose Add to tab.",
+                        )
+                        .size(12.0)
+                        .color(theme.dim),
+                    );
+                    return;
+                }
+                ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
+                let content_width = ui.available_width();
+                let width = ((content_width - GAP * (cols as f32 - 1.0)) / cols as f32 - 1.0)
+                    .max(80.0);
+                for chunk in indices.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        for &index in chunk {
+                            let app = &self.apps[index];
+                            let icon = self.icons.get(&app.key).cloned();
+                            let response = tab_tile(ui, theme, app, icon.as_ref(), width);
+                            if response.clicked() {
+                                launch = Some(index);
+                            }
+                            let pinned = self.settings.is_pinned(&app.key);
+                            let can_remove = context::uninstallable(app, &self.uninstallers);
+                            response.context_menu(|ui| {
+                                if let Some(choice) = app_menu(
+                                    ui,
+                                    app,
+                                    pinned,
+                                    false,
+                                    can_remove,
+                                    &self.settings.tabs,
+                                    true,
+                                ) {
+                                    command = Some((index, choice));
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+
+        if let Some(index) = launch {
+            self.pending_launch = Some(self.apps[index].key.clone());
+        }
+        if let Some((index, choice)) = command {
+            self.run_app_command(index, choice);
+        }
     }
 
     /// The Pinned section, fixed above the scrolling All area.
@@ -1168,7 +1447,15 @@ impl RostodApp {
                                         context::uninstallable(app, &self.uninstallers);
                                     response.context_menu(|ui| {
                                         if let Some(command) =
-                                            app_menu(ui, app, is_pinned, true, can_remove)
+                                            app_menu(
+                                                ui,
+                                                app,
+                                                is_pinned,
+                                                true,
+                                                can_remove,
+                                                &self.settings.tabs,
+                                                false,
+                                            )
                                         {
                                             actions.command = Some((index, command));
                                         }
@@ -1327,7 +1614,15 @@ impl RostodApp {
                                                 context::uninstallable(app, &self.uninstallers);
                                             response.context_menu(|ui| {
                                                 if let Some(command) =
-                                                    app_menu(ui, app, pinned, false, can_remove)
+                                                    app_menu(
+                                                        ui,
+                                                        app,
+                                                        pinned,
+                                                        false,
+                                                        can_remove,
+                                                        &self.settings.tabs,
+                                                        false,
+                                                    )
                                                 {
                                                     command_choice = Some((index, command));
                                                 }
@@ -2320,4 +2615,73 @@ fn shorten(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// One tab in the strip; the active one carries the selection fill.
+fn tab_pill(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(12.5),
+        if active { theme.text } else { theme.dim },
+    );
+    let size = Vec2::new(galley.size().x + 22.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let rounding = Rounding::same(11.0);
+    if active {
+        ui.painter()
+            .rect_filled(rect, rounding, theme.selection_fill());
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, rounding, theme.hover);
+    }
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        theme.text,
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
+/// A tab's tile: a large icon above the name, in its own card.
+fn tab_tile(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    app: &AppEntry,
+    icon: Option<&egui::TextureHandle>,
+    width: f32,
+) -> egui::Response {
+    let height = 132.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let rounding = Rounding::same(8.0);
+    let fill = if response.hovered() {
+        theme.hover
+    } else {
+        theme.surface
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, rounding, fill);
+    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, theme.border));
+
+    let icon_size = 64.0;
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 14.0 + icon_size * 0.5),
+        Vec2::splat(icon_size),
+    );
+    draw_icon(painter, theme, app, icon, icon_rect, icon_size);
+
+    for (index, line) in wrap_label(&app.name, width, 2).iter().enumerate() {
+        painter.text(
+            egui::pos2(rect.center().x, rect.bottom() - 32.0 + index as f32 * 14.0),
+            Align2::CENTER_CENTER,
+            line,
+            FontId::proportional(12.0),
+            theme.text,
+        );
+    }
+    response
 }
