@@ -13,8 +13,8 @@ impl ViewMode {
     pub fn label(self) -> &'static str {
         match self {
             ViewMode::Category => "Category",
-            ViewMode::NameGrid => "Name grid",
-            ViewMode::NameList => "Name list",
+            ViewMode::NameGrid => "Grid",
+            ViewMode::NameList => "List",
         }
     }
 
