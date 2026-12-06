@@ -123,6 +123,8 @@ pub struct RostodApp {
     tab_picker_opened: Instant,
     /// An app key being dragged from Start toward a tab pill.
     drag_tab: Option<String>,
+    /// The tab pill under the pointer while an app is being dragged.
+    drag_hover_tab: Option<usize>,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
     /// Store apps, kept so a shortcut rescan can be merged with them.
     uwp: Vec<AppEntry>,
@@ -253,6 +255,7 @@ impl RostodApp {
             tab_picker_query: String::new(),
             tab_picker_opened: Instant::now(),
             drag_tab: None,
+            drag_hover_tab: None,
             store_rx: Some(apps::spawn_uwp_lookup()),
             uwp: Vec::new(),
             rescan_rx: None,
@@ -949,6 +952,14 @@ impl RostodApp {
                                             if response.drag_started() {
                                                 self.drag_tab = Some(app.key.clone());
                                             }
+                                            // The tile being carried fades out.
+                                            if self.drag_tab.as_deref() == Some(app.key.as_str()) {
+                                                ui.painter().rect_filled(
+                                                    response.rect,
+                                                    Rounding::same(6.0),
+                                                    theme.panel.gamma_multiply(0.6),
+                                                );
+                                            }
                                             if selected && self.scroll_to_selected && !scrolled {
                                                 response.scroll_to_me(Some(Align::Center));
                                                 scrolled = true;
@@ -1046,7 +1057,9 @@ impl RostodApp {
                     let left = format!("Rostod  ·  {} apps", self.apps.len());
                     ui.label(RichText::new(left).size(11.0).color(theme.dim));
                     ui.add_space(14.0);
-                    let hint = if self.active_tab.is_some() {
+                    let hint = if self.drag_tab.is_some() {
+                        "release on a tab to add this app"
+                    } else if self.active_tab.is_some() {
                         "click opens  ·  right-click for options"
                     } else {
                         "arrows move  ·  enter opens  ·  right-click pins"
@@ -1098,6 +1111,7 @@ impl RostodApp {
         }
         self.draw_view_menu(ctx);
         self.draw_tab_picker(ctx);
+        self.draw_drag_ghost(ctx);
 
         self.draw_letter_panel(ctx);
         self.draw_folder_overlay(ctx);
@@ -1110,6 +1124,7 @@ impl RostodApp {
         let mut rename: Option<(Option<usize>, String)> = None;
         let mut delete: Option<usize> = None;
         let mut drop_on: Option<usize> = None;
+        let mut hover_tab: Option<usize> = None;
         let mut create = false;
         let dragging = self.drag_tab.is_some();
         let released = ui.input(|input| input.pointer.any_released());
@@ -1121,8 +1136,11 @@ impl RostodApp {
             for (index, tab) in self.settings.tabs.iter().enumerate() {
                 let active = self.active_tab == Some(index);
                 let response = tab_pill(ui, theme, &tab.name, active, dragging);
-                if dragging && released && response.contains_pointer() {
-                    drop_on = Some(index);
+                if dragging && response.contains_pointer() {
+                    hover_tab = Some(index);
+                    if released {
+                        drop_on = Some(index);
+                    }
                     continue;
                 }
                 if response.clicked() {
@@ -1144,6 +1162,8 @@ impl RostodApp {
                 create = true;
             }
         });
+
+        self.drag_hover_tab = if dragging { hover_tab } else { None };
 
         if let Some(index) = drop_on {
             if let Some(key) = self.drag_tab.take() {
@@ -1370,6 +1390,59 @@ impl RostodApp {
         if let Some((index, choice)) = command {
             self.run_app_command(index, choice);
         }
+    }
+
+    /// A small chip under the pointer naming the app being dragged, and the
+    /// tab it would land on.
+    fn draw_drag_ghost(&mut self, ctx: &egui::Context) {
+        let Some(key) = self.drag_tab.clone() else {
+            return;
+        };
+        let Some(app) = self.apps.iter().find(|app| app.key == key) else {
+            return;
+        };
+        let Some(pointer) = ctx.pointer_latest_pos() else {
+            return;
+        };
+
+        let theme = self.theme;
+        let icon = self.icons.get(&key).cloned();
+        let screen = ctx.screen_rect();
+        let target = self
+            .drag_hover_tab
+            .and_then(|index| self.settings.tabs.get(index))
+            .map(|tab| tab.name.clone());
+        let origin = egui::pos2(
+            (pointer.x + 16.0).min(screen.right() - 240.0),
+            (pointer.y + 16.0).min(screen.bottom() - 44.0),
+        );
+
+        egui::Area::new(Id::new("rostod_drag_chip"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(origin)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.popup)
+                    .stroke(Stroke::new(1.0_f32, theme.border))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            draw_icon(ui.painter(), &theme, app, icon.as_ref(), icon_rect, 18.0);
+                            ui.label(
+                                RichText::new(&app.name).size(12.0).color(theme.text),
+                            );
+                            if let Some(name) = &target {
+                                ui.label(
+                                    RichText::new(format!("→ {name}"))
+                                        .size(12.0)
+                                        .color(theme.accent),
+                                );
+                            }
+                        });
+                    });
+            });
     }
 
     /// The searchable app list behind a tab's "+ Add apps" button.
@@ -2811,28 +2884,56 @@ fn tab_pill(
         FontId::proportional(12.5),
         if active { theme.text } else { theme.dim },
     );
-    let size = Vec2::new(galley.size().x + 22.0, 22.0);
+    // While an app is carried, each pill grows a plus so it reads as a target.
+    let extra = if dropping { 12.0 } else { 0.0 };
+    let size = Vec2::new(galley.size().x + 22.0 + extra, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let rounding = Rounding::same(11.0);
+    let target = dropping && response.contains_pointer();
     if active {
         ui.painter()
             .rect_filled(rect, rounding, theme.selection_fill());
+    } else if dropping {
+        // While an app is carried, every tab is a place it could land.
+        ui.painter()
+            .rect_filled(rect, rounding, theme.selection_fill());
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(1.0_f32, theme.accent.gamma_multiply(0.45)),
+        );
     } else if response.hovered() {
         ui.painter().rect_filled(rect, rounding, theme.hover);
     }
-    if dropping && response.contains_pointer() {
+    if target {
+        ui.painter().rect_filled(rect, rounding, theme.accent);
         ui.painter()
             .rect_stroke(rect, rounding, Stroke::new(1.5_f32, theme.accent));
     }
+    let color = if target { theme.accent_fg() } else { theme.text };
+    if dropping {
+        ui.painter().text(
+            egui::pos2(rect.left() + 9.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            "+",
+            FontId::proportional(13.0),
+            if target { theme.accent_fg() } else { theme.accent },
+        );
+    }
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), color);
     ui.painter().galley(
         egui::pos2(
-            rect.center().x - galley.size().x * 0.5,
+            rect.center().x + extra * 0.5 - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        theme.text,
+        color,
     );
-    if response.hovered() {
+    if target {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
+    } else if dropping {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
