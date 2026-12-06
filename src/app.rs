@@ -117,6 +117,12 @@ pub struct RostodApp {
     active_tab: Option<usize>,
     /// A tab name being typed, with the tab it renames (`None` to create).
     tab_editor: Option<(Option<usize>, String)>,
+    /// The tab whose Add apps list is open, anchored below its button.
+    tab_picker: Option<(usize, egui::Pos2)>,
+    tab_picker_query: String,
+    tab_picker_opened: Instant,
+    /// An app key being dragged from Start toward a tab pill.
+    drag_tab: Option<String>,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
     /// Store apps, kept so a shortcut rescan can be merged with them.
     uwp: Vec<AppEntry>,
@@ -243,6 +249,10 @@ impl RostodApp {
             settings,
             active_tab: None,
             tab_editor: None,
+            tab_picker: None,
+            tab_picker_query: String::new(),
+            tab_picker_opened: Instant::now(),
+            drag_tab: None,
             store_rx: Some(apps::spawn_uwp_lookup()),
             uwp: Vec::new(),
             rescan_rx: None,
@@ -582,6 +592,13 @@ impl RostodApp {
         }
         // A tab name being typed owns the keyboard; Escape cancels it there.
         if self.tab_editor.is_some() {
+            return;
+        }
+        // The Add apps list swallows Escape rather than closing the panel.
+        if self.tab_picker.is_some() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.tab_picker = None;
+            }
             return;
         }
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Tab)) {
@@ -929,6 +946,9 @@ impl RostodApp {
                                             if response.clicked() {
                                                 actions.launch = Some(index);
                                             }
+                                            if response.drag_started() {
+                                                self.drag_tab = Some(app.key.clone());
+                                            }
                                             if selected && self.scroll_to_selected && !scrolled {
                                                 response.scroll_to_me(Some(Align::Center));
                                                 scrolled = true;
@@ -1077,6 +1097,7 @@ impl RostodApp {
             self.folder_opened = Instant::now();
         }
         self.draw_view_menu(ctx);
+        self.draw_tab_picker(ctx);
 
         self.draw_letter_panel(ctx);
         self.draw_folder_overlay(ctx);
@@ -1088,15 +1109,22 @@ impl RostodApp {
         let mut switch: Option<Option<usize>> = None;
         let mut rename: Option<(Option<usize>, String)> = None;
         let mut delete: Option<usize> = None;
+        let mut drop_on: Option<usize> = None;
         let mut create = false;
+        let dragging = self.drag_tab.is_some();
+        let released = ui.input(|input| input.pointer.any_released());
 
         ui.horizontal(|ui| {
-            if tab_pill(ui, theme, "Start", self.active_tab.is_none()).clicked() {
+            if tab_pill(ui, theme, "Start", self.active_tab.is_none(), false).clicked() {
                 switch = Some(None);
             }
             for (index, tab) in self.settings.tabs.iter().enumerate() {
                 let active = self.active_tab == Some(index);
-                let response = tab_pill(ui, theme, &tab.name, active);
+                let response = tab_pill(ui, theme, &tab.name, active, dragging);
+                if dragging && released && response.contains_pointer() {
+                    drop_on = Some(index);
+                    continue;
+                }
                 if response.clicked() {
                     switch = Some(Some(index));
                 }
@@ -1112,10 +1140,22 @@ impl RostodApp {
                     }
                 });
             }
-            if tab_pill(ui, theme, "+", false).clicked() {
+            if tab_pill(ui, theme, "+", false, false).clicked() {
                 create = true;
             }
         });
+
+        if let Some(index) = drop_on {
+            if let Some(key) = self.drag_tab.take() {
+                if self.settings.tab_add_app(index, &key) {
+                    settings::save(&self.settings);
+                }
+                // Show where the app landed.
+                switch = Some(Some(index));
+            }
+        } else if released {
+            self.drag_tab = None;
+        }
 
         if let Some((target, mut text)) = self.tab_editor.take() {
             let mut commit = false;
@@ -1203,6 +1243,7 @@ impl RostodApp {
         self.open_folder = None;
         self.view_menu_open = false;
         self.letter_panel = false;
+        self.tab_picker = None;
     }
 
     /// Ctrl+Tab through Start and the tabs, wrapping at either end.
@@ -1228,6 +1269,7 @@ impl RostodApp {
             .collect();
         let strong = FontFamily::Name("strong".into());
 
+        let mut open_picker: Option<egui::Pos2> = None;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(title)
@@ -1235,6 +1277,20 @@ impl RostodApp {
                     .color(theme.text),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let picker_open = matches!(self.tab_picker, Some((open, _)) if open == index);
+                let label = if picker_open { "Done" } else { "+ Add apps" };
+                let add = ui.add(
+                    egui::Button::new(RichText::new(label).size(12.0).color(theme.accent))
+                        .frame(false),
+                );
+                if add.clicked() {
+                    if picker_open {
+                        self.tab_picker = None;
+                    } else {
+                        open_picker = Some(add.rect.left_bottom());
+                    }
+                }
+                ui.add_space(12.0);
                 let count = indices.len();
                 ui.label(
                     RichText::new(if count == 1 {
@@ -1247,6 +1303,11 @@ impl RostodApp {
                 );
             });
         });
+        if let Some(anchor) = open_picker {
+            self.tab_picker = Some((index, anchor));
+            self.tab_picker_query.clear();
+            self.tab_picker_opened = Instant::now();
+        }
         ui.add_space(10.0);
 
         let mut launch: Option<usize> = None;
@@ -1263,7 +1324,7 @@ impl RostodApp {
                     ui.add_space(28.0);
                     ui.label(
                         RichText::new(
-                            "Nothing here yet — right-click an app in Start and choose Add to tab.",
+                            "No apps yet. Use + Add apps above, or drag an app from Start onto this tab.",
                         )
                         .size(12.0)
                         .color(theme.dim),
@@ -1308,6 +1369,122 @@ impl RostodApp {
         }
         if let Some((index, choice)) = command {
             self.run_app_command(index, choice);
+        }
+    }
+
+    /// The searchable app list behind a tab's "+ Add apps" button.
+    fn draw_tab_picker(&mut self, ctx: &egui::Context) {
+        let Some((tab_index, anchor)) = self.tab_picker else {
+            return;
+        };
+        if tab_index >= self.settings.tabs.len() {
+            self.tab_picker = None;
+            return;
+        }
+
+        let theme = self.theme;
+        let strong = FontFamily::Name("strong".into());
+        let screen = ctx.screen_rect();
+        let width = 300.0;
+        let origin = egui::pos2(
+            anchor
+                .x
+                .min(screen.right() - width - 12.0)
+                .max(screen.left() + 12.0),
+            (anchor.y + 4.0).min(screen.bottom() - 160.0),
+        );
+        let tab_name = self.settings.tabs[tab_index].name.clone();
+        let members = self.settings.tabs[tab_index].apps.clone();
+        let query = self.tab_picker_query.trim().to_lowercase();
+        let rows: Vec<usize> = self
+            .apps
+            .iter()
+            .enumerate()
+            .filter(|(_, app)| query.is_empty() || app.name.to_lowercase().contains(&query))
+            .map(|(index, _)| index)
+            .collect();
+
+        let mut toggle: Option<usize> = None;
+        let mut inside = Rect::NOTHING;
+
+        egui::Area::new(Id::new("rostod_tab_picker"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(origin)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.popup)
+                    .stroke(Stroke::new(1.0_f32, theme.border))
+                    .show(ui, |ui| {
+                        ui.set_min_width(width - 24.0);
+                        ui.label(
+                            RichText::new(format!("Add to {tab_name}"))
+                                .font(FontId::new(13.0, strong.clone()))
+                                .color(theme.text),
+                        );
+                        ui.add_space(4.0);
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut self.tab_picker_query)
+                                .hint_text("Find an app")
+                                .desired_width(f32::INFINITY)
+                                .font(FontId::proportional(12.5)),
+                        );
+                        if self.tab_picker_opened.elapsed() < Duration::from_millis(250) {
+                            field.request_focus();
+                        }
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("rostod_tab_picker_list")
+                            .max_height(260.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                if rows.is_empty() {
+                                    ui.label(
+                                        RichText::new("No apps match")
+                                            .size(12.0)
+                                            .color(theme.dim),
+                                    );
+                                    return;
+                                }
+                                for &index in &rows {
+                                    let app = &self.apps[index];
+                                    let icon = self.icons.get(&app.key).cloned();
+                                    let added = members.iter().any(|key| key == &app.key);
+                                    let response = picker_row(
+                                        ui,
+                                        &theme,
+                                        app,
+                                        icon.as_ref(),
+                                        added,
+                                        width - 24.0,
+                                    );
+                                    if response.clicked() {
+                                        toggle = Some(index);
+                                    }
+                                }
+                            });
+                        inside = ui.min_rect();
+                    });
+            });
+
+        if let Some(index) = toggle {
+            let key = self.apps[index].key.clone();
+            if members.iter().any(|member| member == &key) {
+                self.settings.tab_remove_app(tab_index, &key);
+            } else {
+                self.settings.tab_add_app(tab_index, &key);
+            }
+            settings::save(&self.settings);
+            return;
+        }
+
+        if self.tab_picker_opened.elapsed() > Duration::from_millis(150)
+            && ctx.input(|input| input.pointer.any_pressed())
+        {
+            if let Some(pointer) = ctx.pointer_latest_pos() {
+                if !inside.expand(6.0).contains(pointer) {
+                    self.tab_picker = None;
+                }
+            }
         }
     }
 
@@ -2254,7 +2431,11 @@ fn app_tile(
     height: f32,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    // Draggable so an app can be dropped onto a tab pill.
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(width, height),
+        Sense::click_and_drag(),
+    );
     let rounding = Rounding::same(6.0);
     let painter = ui.painter();
 
@@ -2618,7 +2799,13 @@ fn shorten(text: &str, max_chars: usize) -> String {
 }
 
 /// One tab in the strip; the active one carries the selection fill.
-fn tab_pill(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> egui::Response {
+fn tab_pill(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    label: &str,
+    active: bool,
+    dropping: bool,
+) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
         FontId::proportional(12.5),
@@ -2632,6 +2819,10 @@ fn tab_pill(ui: &mut egui::Ui, theme: &Theme, label: &str, active: bool) -> egui
             .rect_filled(rect, rounding, theme.selection_fill());
     } else if response.hovered() {
         ui.painter().rect_filled(rect, rounding, theme.hover);
+    }
+    if dropping && response.contains_pointer() {
+        ui.painter()
+            .rect_stroke(rect, rounding, Stroke::new(1.5_f32, theme.accent));
     }
     ui.painter().galley(
         egui::pos2(
@@ -2682,6 +2873,70 @@ fn tab_tile(
             FontId::proportional(12.0),
             theme.text,
         );
+    }
+    response
+}
+
+/// One row of a tab's Add apps list; the trailing mark says whether it is in
+/// the tab already.
+fn picker_row(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    app: &AppEntry,
+    icon: Option<&egui::TextureHandle>,
+    added: bool,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(5.0), theme.hover);
+    }
+
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + 14.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    draw_icon(ui.painter(), theme, app, icon, icon_rect, 18.0);
+
+    let text_x = icon_rect.right() + 8.0;
+    let budget = ((rect.right() - text_x - 34.0) / 6.6).max(6.0) as usize;
+    ui.painter().text(
+        egui::pos2(text_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        shorten(&app.name, budget),
+        FontId::proportional(12.5),
+        theme.text,
+    );
+    if added {
+        // Drawn rather than typed: the bundled fonts have no check glyph.
+        let center = egui::pos2(rect.right() - 13.0, rect.center().y);
+        let stroke = Stroke::new(1.6_f32, theme.accent);
+        ui.painter().line_segment(
+            [
+                egui::pos2(center.x - 4.0, center.y),
+                egui::pos2(center.x - 1.0, center.y + 3.0),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(center.x - 1.0, center.y + 3.0),
+                egui::pos2(center.x + 4.5, center.y - 3.5),
+            ],
+            stroke,
+        );
+    } else {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            "+",
+            FontId::proportional(13.0),
+            theme.dim,
+        );
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
 }
