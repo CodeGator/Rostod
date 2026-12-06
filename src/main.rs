@@ -3,6 +3,7 @@
 mod app;
 mod apps;
 mod icons;
+mod monitors;
 mod settings;
 mod single;
 mod sync;

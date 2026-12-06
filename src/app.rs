@@ -16,7 +16,8 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::apps::{self, AppEntry, Category};
 use crate::icons;
-use crate::settings::{self, Pin, Settings, ViewMode};
+use crate::monitors;
+use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ViewMode};
 use crate::single;
 use crate::sync;
 use crate::theme::Theme;
@@ -459,6 +460,10 @@ pub struct RostodApp {
     /// Windows can refuse to hand focus to a summoned window; don't let the
     /// resulting focus-loss immediately hide it again.
     show_grace: Instant,
+    /// Displays on this machine, refreshed whenever the panel is placed.
+    monitors: Vec<monitors::Monitor>,
+    /// Re-place once a move has settled: the DPI can change in flight.
+    reposition_at: Option<Instant>,
     /// Tray icon, created on the first update once the event loop is pumping.
     _tray: Option<tray::Tray>,
     tray_tried: bool,
@@ -561,6 +566,8 @@ impl RostodApp {
             theme,
             last_theme_check: Instant::now(),
             show_grace: Instant::now(),
+            monitors: monitors::list(),
+            reposition_at: None,
             _tray: None,
             tray_tried: false,
         }
@@ -685,6 +692,8 @@ impl RostodApp {
             self.focus_search = true;
             self.show_grace = Instant::now() + Duration::from_millis(600);
             self.refresh_theme(ctx, true);
+            self.place(ctx);
+            self.reposition_at = Some(Instant::now() + Duration::from_millis(300));
         }
     }
 
@@ -713,16 +722,20 @@ impl RostodApp {
         }
     }
 
-    fn position_once(&mut self, ctx: &egui::Context) {
-        if self.positioned {
+    /// Put the panel on the chosen monitor, hugging the chosen edge.
+    fn place(&mut self, ctx: &egui::Context) {
+        self.monitors = monitors::list();
+        let Some(monitor) = monitors::resolve(&self.monitors, &self.settings.monitor) else {
             return;
-        }
-        if let Some(size) = ctx.input(|i| i.viewport().monitor_size) {
-            let x = ((size.x - WIN_W) * 0.5).max(0.0);
-            let y = (size.y * 0.16).max(0.0);
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
-            self.positioned = true;
-        }
+        };
+        let (x, y) = monitors::anchor_pos(
+            &monitor.work,
+            monitor.scale,
+            (WIN_W, WIN_H),
+            self.settings.anchor,
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+        self.positioned = true;
     }
 
     fn handle_focus(&mut self, ctx: &egui::Context) {
@@ -1686,6 +1699,18 @@ impl RostodApp {
         let mut sync_requested = false;
         let mut quit_requested = false;
         let mut inside = Rect::NOTHING;
+        let mut anchor = self.settings.anchor;
+        let mut monitor_choice = self.settings.monitor.clone();
+        let monitor_label = match &monitor_choice {
+            MonitorChoice::Primary => "Primary display".to_string(),
+            MonitorChoice::Cursor => "Follow the cursor".to_string(),
+            MonitorChoice::Device(device) => self
+                .monitors
+                .iter()
+                .find(|monitor| monitor.device.eq_ignore_ascii_case(device))
+                .map(|monitor| monitor.label())
+                .unwrap_or_else(|| device.clone()),
+        };
 
         egui::Area::new(Id::new("rostod_preferences"))
             .order(egui::Order::Foreground)
@@ -1738,6 +1763,42 @@ impl RostodApp {
                         if toggle.changed() {
                             expanded = Some(show_all);
                         }
+                        ui.add_space(8.0);
+
+                        ui.label(RichText::new("Position").size(11.5).color(theme.dim));
+                        egui::ComboBox::from_id_salt("rostod_anchor")
+                            .selected_text(anchor.label())
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for option in Anchor::ALL {
+                                    ui.selectable_value(&mut anchor, option, option.label());
+                                }
+                            });
+
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Monitor").size(11.5).color(theme.dim));
+                        egui::ComboBox::from_id_salt("rostod_monitor")
+                            .selected_text(monitor_label.clone())
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut monitor_choice,
+                                    MonitorChoice::Primary,
+                                    "Primary display",
+                                );
+                                ui.selectable_value(
+                                    &mut monitor_choice,
+                                    MonitorChoice::Cursor,
+                                    "Follow the cursor",
+                                );
+                                for monitor in &self.monitors {
+                                    ui.selectable_value(
+                                        &mut monitor_choice,
+                                        MonitorChoice::Device(monitor.device.clone()),
+                                        monitor.label(),
+                                    );
+                                }
+                            });
                         ui.add_space(6.0);
 
                         let sync_button = ui.add(
@@ -1795,6 +1856,13 @@ impl RostodApp {
         if let Some(value) = expanded {
             self.settings.pins_expanded = value;
             settings::save(&self.settings);
+        }
+        if anchor != self.settings.anchor || monitor_choice != self.settings.monitor {
+            self.settings.anchor = anchor;
+            self.settings.monitor = monitor_choice;
+            settings::save(&self.settings);
+            self.place(ctx);
+            self.reposition_at = Some(Instant::now() + Duration::from_millis(300));
         }
         if self.preferences_opened.elapsed() > Duration::from_millis(150)
             && ctx.input(|input| input.pointer.any_pressed())
@@ -1875,7 +1943,15 @@ impl eframe::App for RostodApp {
         }
         self.pump_hotkey(ctx);
         self.refresh_theme(ctx, false);
-        self.position_once(ctx);
+        if !self.positioned {
+            self.place(ctx);
+        }
+        if let Some(at) = self.reposition_at {
+            if Instant::now() >= at {
+                self.reposition_at = None;
+                self.place(ctx);
+            }
+        }
         self.handle_focus(ctx);
 
         let results = self.results();

@@ -36,6 +36,91 @@ impl ViewMode {
     }
 }
 
+/// Where the panel sits on its monitor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Anchor {
+    /// Centred, a sixth of the way down, as Rostod has always opened.
+    #[default]
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Anchor {
+    pub const ALL: [Anchor; 5] = [
+        Anchor::Center,
+        Anchor::Left,
+        Anchor::Right,
+        Anchor::Top,
+        Anchor::Bottom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Anchor::Center => "Floating",
+            Anchor::Left => "Left edge",
+            Anchor::Right => "Right edge",
+            Anchor::Top => "Top edge",
+            Anchor::Bottom => "Bottom edge",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Anchor::Center => "center",
+            Anchor::Left => "left",
+            Anchor::Right => "right",
+            Anchor::Top => "top",
+            Anchor::Bottom => "bottom",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "center" => Some(Anchor::Center),
+            "left" => Some(Anchor::Left),
+            "right" => Some(Anchor::Right),
+            "top" => Some(Anchor::Top),
+            "bottom" => Some(Anchor::Bottom),
+            _ => None,
+        }
+    }
+}
+
+/// Which display the panel opens on.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum MonitorChoice {
+    #[default]
+    Primary,
+    /// The display under the mouse pointer when the panel is summoned.
+    Cursor,
+    /// A specific display, by its `\\.\DISPLAY1` device name.
+    Device(String),
+}
+
+impl MonitorChoice {
+    fn as_str(&self) -> String {
+        match self {
+            MonitorChoice::Primary => "primary".to_string(),
+            MonitorChoice::Cursor => "cursor".to_string(),
+            MonitorChoice::Device(device) => format!("device:{device}"),
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        let text = text.trim();
+        if text == "cursor" {
+            return MonitorChoice::Cursor;
+        }
+        if let Some(device) = text.strip_prefix("device:") {
+            return MonitorChoice::Device(device.to_string());
+        }
+        MonitorChoice::Primary
+    }
+}
+
 /// One entry of the Pinned grid: a single app, or a folder of apps.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pin {
@@ -48,6 +133,10 @@ pub struct Settings {
     pub view: ViewMode,
     /// The Pinned section remembers "Show more" like the Start menu does.
     pub pins_expanded: bool,
+    /// Which edge of its monitor the panel hugs.
+    pub anchor: Anchor,
+    /// Which display it opens on.
+    pub monitor: MonitorChoice,
     /// Pinned entries in grid order.
     pub pins: Vec<Pin>,
 }
@@ -57,6 +146,8 @@ impl Default for Settings {
         Self {
             view: ViewMode::Category,
             pins_expanded: false,
+            anchor: Anchor::Center,
+            monitor: MonitorChoice::Primary,
             pins: Vec::new(),
         }
     }
@@ -248,6 +339,12 @@ fn parse(text: &str) -> Settings {
             }
         } else if let Some(value) = line.strip_prefix("pins_expanded=") {
             settings.pins_expanded = value == "1" || value.eq_ignore_ascii_case("true");
+        } else if let Some(value) = line.strip_prefix("anchor=") {
+            if let Some(anchor) = Anchor::parse(value) {
+                settings.anchor = anchor;
+            }
+        } else if let Some(value) = line.strip_prefix("monitor=") {
+            settings.monitor = MonitorChoice::parse(value);
         } else if let Some(value) = line.strip_prefix("pin=") {
             if !value.is_empty() {
                 settings.pins.push(Pin::App(value.to_string()));
@@ -278,6 +375,8 @@ fn render(settings: &Settings) -> String {
         "pins_expanded={}\n",
         if settings.pins_expanded { 1 } else { 0 }
     ));
+    out.push_str(&format!("anchor={}\n", settings.anchor.as_str()));
+    out.push_str(&format!("monitor={}\n", settings.monitor.as_str()));
     for pin in &settings.pins {
         match pin {
             Pin::App(key) => out.push_str(&format!("pin={key}\n")),
@@ -388,6 +487,30 @@ mod tests {
         );
         assert!(settings.is_pinned("b"));
         assert!(!settings.is_pinned("a"));
+    }
+
+    #[test]
+    fn placement_survives_a_save_and_load() {
+        let mut settings = Settings::default();
+        settings.anchor = Anchor::Right;
+        settings.monitor = MonitorChoice::Device(r"\\.\DISPLAY2".to_string());
+
+        let restored = parse(&render(&settings));
+
+        assert_eq!(restored.anchor, Anchor::Right);
+        assert_eq!(
+            restored.monitor,
+            MonitorChoice::Device(r"\\.\DISPLAY2".to_string())
+        );
+    }
+
+    #[test]
+    fn settings_without_placement_fall_back_to_the_defaults() {
+        let restored = parse("view=name-grid\npins_expanded=1\npin=a\n");
+
+        assert_eq!(restored.anchor, Anchor::Center);
+        assert_eq!(restored.monitor, MonitorChoice::Primary);
+        assert_eq!(restored.pins.len(), 1);
     }
 
     #[test]
