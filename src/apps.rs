@@ -102,6 +102,44 @@ pub fn spawn_uwp_lookup() -> Receiver<Vec<AppEntry>> {
     rx
 }
 
+/// A fingerprint of the Start Menu trees from their names and timestamps, so
+/// the panel can tell apps were installed or removed without rescanning every
+/// shortcut. Hashing names as well as times catches changes inside one clock
+/// tick.
+pub fn shortcut_roots_fingerprint() -> u64 {
+    fingerprint(&shortcut_roots())
+}
+
+pub fn fingerprint(roots: &[PathBuf]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for root in roots {
+        stamp_tree(root, 0, &mut hasher);
+    }
+    hasher.finish()
+}
+
+fn stamp_tree(dir: &Path, depth: usize, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        path.hash(hasher);
+        let Ok(meta) = path.metadata() else {
+            continue;
+        };
+        if let Ok(modified) = meta.modified() {
+            modified.hash(hasher);
+        }
+        if meta.is_dir() && depth < MAX_DEPTH {
+            stamp_tree(&path, depth + 1, hasher);
+        }
+    }
+}
+
 pub fn merge(mut apps: Vec<AppEntry>, extra: Vec<AppEntry>) -> Vec<AppEntry> {
     apps.extend(extra);
     finish(apps)
@@ -330,6 +368,45 @@ const CATEGORY_WORDS: &[(Category, &[&str])] = &[
 ];
 
 /// Loose subsequence match with bonuses for word starts and consecutive runs.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rostod-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Vendor")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_fingerprint_notices_added_and_removed_shortcuts() {
+        let dir = scratch("fingerprint");
+        std::fs::write(dir.join("Vendor").join("One.lnk"), b"x").unwrap();
+        let before = fingerprint(std::slice::from_ref(&dir));
+
+        std::fs::write(dir.join("Vendor").join("Two.lnk"), b"x").unwrap();
+        let added = fingerprint(std::slice::from_ref(&dir));
+        assert_ne!(before, added);
+
+        std::fs::remove_file(dir.join("Vendor").join("One.lnk")).unwrap();
+        let removed = fingerprint(std::slice::from_ref(&dir));
+        assert_ne!(added, removed);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_untranged_tree_keeps_its_fingerprint() {
+        let dir = scratch("stable");
+        std::fs::write(dir.join("Vendor").join("One.lnk"), b"x").unwrap();
+        let first = fingerprint(std::slice::from_ref(&dir));
+        let second = fingerprint(std::slice::from_ref(&dir));
+        assert_eq!(first, second);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<f32> {
     if needle.is_empty() {
         return Some(0.0);

@@ -21,6 +21,7 @@ use crate::icons;
 use crate::monitors;
 use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ThemeMode, ViewMode};
 use crate::single;
+use crate::startup;
 use crate::sync;
 use crate::theme::Theme;
 use crate::tray;
@@ -60,16 +61,23 @@ enum PrefPage {
     General,
     Themes,
     Keys,
+    Startup,
 }
 
 impl PrefPage {
-    const ALL: [PrefPage; 3] = [PrefPage::General, PrefPage::Themes, PrefPage::Keys];
+    const ALL: [PrefPage; 4] = [
+        PrefPage::General,
+        PrefPage::Themes,
+        PrefPage::Keys,
+        PrefPage::Startup,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             PrefPage::General => "General",
             PrefPage::Themes => "Themes",
             PrefPage::Keys => "Key bindings",
+            PrefPage::Startup => "Startup",
         }
     }
 }
@@ -510,7 +518,9 @@ pub struct RostodApp {
     scroll_to_selected: bool,
     focus_search: bool,
     search_focused: bool,
-    pending_launch: Option<usize>,
+    /// Key of the app a click or Enter asked to open. Resolved by key when it
+    /// runs, so a background rescan cannot put another app under that slot.
+    pending_launch: Option<String>,
     show_requested: Arc<AtomicBool>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_ok: bool,
@@ -537,9 +547,21 @@ pub struct RostodApp {
     recording_hotkey: bool,
     /// Why the last press could not be used as a shortcut.
     hotkey_note: Option<String>,
+    /// Whether the sign-in entry starts this copy of Rostod.
+    start_at_login: bool,
+    startup_note: Option<String>,
+    /// Launched at sign-in: hide the panel once the event loop is running.
+    start_hidden: bool,
     folders_expanded: HashSet<String>,
     settings: Settings,
     store_rx: Option<Receiver<Vec<AppEntry>>>,
+    /// Store apps, kept so a shortcut rescan can be merged with them.
+    uwp: Vec<AppEntry>,
+    /// A shortcut rescan running in the background, if one is.
+    rescan_rx: Option<Receiver<Vec<AppEntry>>>,
+    /// Fingerprint of the Start Menu trees when they were last read.
+    roots_fingerprint: u64,
+    last_watch: Instant,
     /// Registry uninstallers, scanned once in the background at startup.
     uninstall_rx: Option<Receiver<context::Uninstallers>>,
     uninstallers: context::Uninstallers,
@@ -571,6 +593,7 @@ impl RostodApp {
         cc: &eframe::CreationContext<'_>,
         apps: Vec<AppEntry>,
         show_requested: Arc<AtomicBool>,
+        start_hidden: bool,
     ) -> Self {
         Theme::install_fonts(&cc.egui_ctx);
         let theme = Theme::load();
@@ -650,9 +673,16 @@ impl RostodApp {
             hotkey,
             recording_hotkey: false,
             hotkey_note: None,
+            start_at_login: startup::current(),
+            startup_note: None,
+            start_hidden,
             folders_expanded: HashSet::new(),
             settings,
             store_rx: Some(apps::spawn_uwp_lookup()),
+            uwp: Vec::new(),
+            rescan_rx: None,
+            roots_fingerprint: apps::shortcut_roots_fingerprint(),
+            last_watch: Instant::now(),
             uninstall_rx: Some(context::spawn_uninstall_scan()),
             uninstallers: context::Uninstallers::new(),
             icons: HashMap::new(),
@@ -823,6 +853,8 @@ impl RostodApp {
             self.preferences_open = false;
             self.focus_search = true;
             self.show_grace = Instant::now() + Duration::from_millis(600);
+            // Look for newly installed apps straight away, not after a tick.
+            self.last_watch = Instant::now() - Duration::from_secs(5);
             self.refresh_theme(ctx, true);
             self.place(ctx);
             self.reposition_at = Some(Instant::now() + Duration::from_millis(300));
@@ -844,8 +876,56 @@ impl RostodApp {
         if let Some(list) = received {
             self.store_rx = None;
             icons::spawn_loader(self.egui_ctx.clone(), list.clone(), self.icon_tx.clone());
+            self.uwp = list.clone();
             self.apps = apps::merge(std::mem::take(&mut self.apps), list);
         }
+    }
+
+    /// Rebuild the list when the Start Menu changes under us, so an app
+    /// installed while Rostod runs appears without a restart.
+    fn refresh_apps_if_changed(&mut self) {
+        if self.rescan_rx.is_some() || self.last_watch.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_watch = Instant::now();
+        let fingerprint = apps::shortcut_roots_fingerprint();
+        if fingerprint == self.roots_fingerprint {
+            return;
+        }
+        self.roots_fingerprint = fingerprint;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(apps::build_index());
+        });
+        self.rescan_rx = Some(rx);
+    }
+
+    fn pump_rescan(&mut self) {
+        let Some(rx) = self.rescan_rx.as_ref() else {
+            return;
+        };
+        let received = match rx.try_recv() {
+            Ok(list) => Some(list),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.rescan_rx = None;
+                None
+            }
+        };
+        let Some(shortcuts) = received else {
+            return;
+        };
+        self.rescan_rx = None;
+        let fresh = apps::merge(shortcuts, self.uwp.clone());
+        // Only the icons that arrived with the new apps need loading.
+        let missing: Vec<AppEntry> = fresh
+            .iter()
+            .filter(|app| !self.icons.contains_key(&app.key))
+            .cloned()
+            .collect();
+        icons::spawn_loader(self.egui_ctx.clone(), missing, self.icon_tx.clone());
+        self.apps = fresh;
+        self.selected = self.selected.min(self.apps.len().saturating_sub(1));
     }
 
     fn pump_uninstallers(&mut self) {
@@ -996,7 +1076,9 @@ impl RostodApp {
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             match plan.item_at(self.selected) {
-                Some(Item::App(index)) => self.pending_launch = Some(*index),
+                Some(Item::App(index)) => {
+                    self.pending_launch = Some(self.apps[*index].key.clone())
+                }
                 Some(Item::Folder { name, .. }) => {
                     let name = name.clone();
                     self.toggle_folder(name);
@@ -1345,6 +1427,9 @@ impl RostodApp {
                         if gear.clicked() {
                             self.preferences_open = !self.preferences_open;
                             self.preferences_opened = Instant::now();
+                            if self.preferences_open {
+                                self.start_at_login = startup::current();
+                            }
                         }
                         ui.add_space(10.0);
                         let hint = if self.hotkey_ok {
@@ -1374,7 +1459,7 @@ impl RostodApp {
             self.letter_panel = true;
         }
         if let Some(index) = actions.launch {
-            self.pending_launch = Some(index);
+            self.pending_launch = Some(self.apps[index].key.clone());
         }
         if let Some((title, keys, anchor)) = actions.open_folder {
             self.open_folder = Some((title, keys));
@@ -1697,7 +1782,7 @@ impl RostodApp {
             });
 
         if let Some(index) = launch {
-            self.pending_launch = Some(index);
+            self.pending_launch = Some(self.apps[index].key.clone());
             self.open_folder = None;
             return;
         }
@@ -1877,6 +1962,7 @@ impl RostodApp {
         let mut theme_mode = self.settings.theme;
         let mut accent = self.settings.accent.clone();
         let mut hotkey_choice = self.settings.hotkey.clone();
+        let mut start_at_login = self.start_at_login;
         let mut expanded: Option<bool> = None;
         let mut sync_requested = false;
         let mut quit_requested = false;
@@ -2046,6 +2132,15 @@ impl RostodApp {
                                                     &mut accent,
                                                 );
                                             }
+                                            PrefPage::Startup => {
+                                                startup_page(
+                                                    ui,
+                                                    &theme,
+                                                    &strong,
+                                                    &mut start_at_login,
+                                                    self.startup_note.as_deref(),
+                                                );
+                                            }
                                             PrefPage::Keys => {
                                                 keys_page(
                                                     ui,
@@ -2100,6 +2195,9 @@ impl RostodApp {
 
         if page != self.pref_page {
             self.pref_page = page;
+            if page == PrefPage::Startup {
+                self.start_at_login = startup::current();
+            }
         }
         if close_requested {
             self.preferences_open = false;
@@ -2131,6 +2229,15 @@ impl RostodApp {
             settings::save(&self.settings);
             self.refresh_theme(ctx, true);
             self.theme.apply(ctx);
+        }
+        if start_at_login != self.start_at_login {
+            self.start_at_login = start_at_login;
+            self.startup_note = None;
+            if let Err(error) = startup::set(self.start_at_login) {
+                self.start_at_login = startup::current();
+                self.startup_note =
+                    Some(format!("Windows would not change the sign-in entry ({error})."));
+            }
         }
         if hotkey_choice != self.settings.hotkey {
             let previous = self.settings.hotkey.clone();
@@ -2221,9 +2328,18 @@ impl eframe::App for RostodApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.egui_ctx = ctx.clone();
+        if self.start_hidden {
+            // Started at sign-in: sit in the tray until summoned.
+            self.start_hidden = false;
+            self.hide(ctx);
+        }
         self.pump_store_apps();
         self.pump_uninstallers();
+        self.refresh_apps_if_changed();
+        self.pump_rescan();
         self.pump_icons();
+        // Keep looking while the panel is open, not only when it is summoned.
+        ctx.request_repaint_after(Duration::from_secs(2));
         self.pump_sync();
         if !self.tray_tried {
             self.tray_tried = true;
@@ -2261,8 +2377,12 @@ impl eframe::App for RostodApp {
         self.handle_keys(ctx, &plan);
         self.draw(ctx, &plan);
 
-        if let Some(index) = self.pending_launch.take() {
-            let _ = apps::launch(&self.apps[index]);
+        if let Some(key) = self.pending_launch.take() {
+            // The list may have been rebuilt since the click, so look the app up
+            // by its stable key rather than trusting the old position.
+            if let Some(index) = self.apps.iter().position(|app| app.key == key) {
+                let _ = apps::launch(&self.apps[index]);
+            }
             self.hide(ctx);
         }
 
@@ -3092,6 +3212,34 @@ fn themes_page(
             .size(10.5)
             .color(theme.dim),
     );
+}
+
+/// The Startup page: whether Rostod comes back with Windows.
+fn startup_page(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    strong: &FontFamily,
+    on: &mut bool,
+    note: Option<&str>,
+) {
+    pref_section(ui, theme, strong, "Windows", true);
+    pref_row(ui, theme, "Launch at sign-in", |ui| {
+        ui.checkbox(on, RichText::new(""));
+    });
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(if *on {
+            "Rostod waits in the tray; press the shortcut to open it."
+        } else {
+            "Rostod opens only when you start it yourself."
+        })
+        .size(10.5)
+        .color(theme.dim),
+    );
+    if let Some(note) = note {
+        ui.add_space(4.0);
+        ui.label(RichText::new(note).size(10.5).color(theme.dim));
+    }
 }
 
 /// The Key bindings page: the summon shortcut and what the keys do.

@@ -7,6 +7,7 @@ mod icons;
 mod monitors;
 mod settings;
 mod single;
+mod startup;
 mod sync;
 mod theme;
 mod tray;
@@ -78,6 +79,9 @@ fn main() -> eframe::Result<()> {
         }
     };
 
+    // Started by the sign-in entry: wait in the tray rather than showing.
+    let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
+
     let show_requested = Arc::new(AtomicBool::new(false));
 
     let options = eframe::NativeOptions {
@@ -95,6 +99,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Rostod",
         options,
-        Box::new(move |cc| Ok(Box::new(app::RostodApp::new(cc, index, show_requested)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::RostodApp::new(
+                cc,
+                index,
+                show_requested,
+                start_hidden,
+            )))
+        }),
     )
 }

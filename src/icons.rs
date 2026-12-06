@@ -23,6 +23,8 @@ use crate::apps::AppEntry;
 
 /// Rendered at 64 px so the icon stays sharp when Windows scales the UI.
 const ICON_PX: u32 = 64;
+/// Parallel extractors for a cold cache; a warm one does not care.
+const WORKERS: usize = 4;
 const CACHE_MAGIC: &[u8; 4] = b"RST1";
 
 /// Load icons for `entries` and upload each as a texture. Results arrive on
@@ -36,31 +38,46 @@ pub fn spawn_loader(
         return;
     }
 
-    // One worker: the shell serialises extraction anyway, and a warm cache
-    // finishes the whole list in a few tens of milliseconds.
-    std::thread::spawn(move || {
-        // Safe: this thread only touches COM through the calls below.
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
-        for entry in entries {
-            match obtain(&entry) {
-                Ok(image) => {
-                    let texture =
-                        ctx.load_texture(format!("icon:{}", entry.key), image, TextureOptions::LINEAR);
-                    if tx.send((entry.key, texture)).is_err() {
-                        break;
+    // Extracting costs ~56 ms per icon and happens in the shell's process, so a
+    // cold cache is worth sharing between workers. A warm one finishes in a few
+    // milliseconds either way.
+    let per_worker = entries.len().div_ceil(WORKERS);
+    let mut rest = entries;
+    while !rest.is_empty() {
+        let take = per_worker.min(rest.len());
+        let tail = rest.split_off(take);
+        let chunk = rest;
+        rest = tail;
+
+        let ctx = ctx.clone();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            // Safe: each worker only touches COM through its own apartment.
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            for entry in chunk {
+                match obtain(&entry) {
+                    Ok(image) => {
+                        let texture = ctx.load_texture(
+                            format!("icon:{}", entry.key),
+                            image,
+                            TextureOptions::LINEAR,
+                        );
+                        if tx.send((entry.key, texture)).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
-                }
-                Err(reason) => {
-                    if std::env::var_os("ROSTOD_DEBUG_ICONS").is_some() {
-                        eprintln!("icon failed for {}: {reason}", entry.parsing_name());
+                    Err(reason) => {
+                        if std::env::var_os("ROSTOD_DEBUG_ICONS").is_some() {
+                            eprintln!("icon failed for {}: {reason}", entry.parsing_name());
+                        }
                     }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Diagnostic: run one app through the real cache-first path.
