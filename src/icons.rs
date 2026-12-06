@@ -1,0 +1,260 @@
+//! Real app icons via the Windows shell image factory, with a disk cache.
+//!
+//! Extraction costs ~30 ms per app, so every icon is stored as raw RGBA under
+//! `%LOCALAPPDATA%\Rostod\icons` and reused until its shortcut changes. The
+//! first run is spread over a few worker threads.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+use windows::core::HSTRING;
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    DIB_RGB_COLORS, HGDIOBJ, HBITMAP,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+};
+
+use crate::apps::AppEntry;
+
+/// Rendered at 64 px so the icon stays sharp when Windows scales the UI.
+const ICON_PX: u32 = 64;
+const CACHE_MAGIC: &[u8; 4] = b"RST1";
+
+/// Load icons for `entries` and upload each as a texture. Results arrive on
+/// `tx` as `(key, texture)`, cache hits first since they need no shell work.
+pub fn spawn_loader(
+    ctx: egui::Context,
+    entries: Vec<AppEntry>,
+    tx: Sender<(String, TextureHandle)>,
+) {
+    if entries.is_empty() {
+        return;
+    }
+
+    // One worker: the shell serialises extraction anyway, and a warm cache
+    // finishes the whole list in a few tens of milliseconds.
+    std::thread::spawn(move || {
+        // Safe: this thread only touches COM through the calls below.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        for entry in entries {
+            match obtain(&entry) {
+                Ok(image) => {
+                    let texture =
+                        ctx.load_texture(format!("icon:{}", entry.key), image, TextureOptions::LINEAR);
+                    if tx.send((entry.key, texture)).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+                Err(reason) => {
+                    if std::env::var_os("ROSTOD_DEBUG_ICONS").is_some() {
+                        eprintln!("icon failed for {}: {reason}", entry.parsing_name());
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Diagnostic: run one app through the real cache-first path.
+/// Returns `(width, height, came_from_cache)`.
+pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let stamp = entry.stamp();
+    let path = cache_file(&entry.key);
+
+    if let Some(path) = path.as_ref() {
+        if let Some(image) = read_cached(path, stamp) {
+            return Ok((image.size[0], image.size[1], true));
+        }
+    }
+
+    let image = extract(&entry.parsing_name())?;
+    if let Some(path) = path.as_ref() {
+        write_cached(path, stamp, &image);
+    }
+    Ok((image.size[0], image.size[1], false))
+}
+
+/// Cache first, shell second.
+fn obtain(entry: &AppEntry) -> Result<ColorImage, String> {
+    let stamp = entry.stamp();
+    let path = cache_file(&entry.key);
+
+    if let Some(path) = path.as_ref() {
+        if let Some(image) = read_cached(path, stamp) {
+            return Ok(image);
+        }
+    }
+
+    let image = extract(&entry.parsing_name())?;
+    if let Some(path) = path.as_ref() {
+        write_cached(path, stamp, &image);
+    }
+    Ok(image)
+}
+
+fn cache_file(key: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in key.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(
+        PathBuf::from(base)
+            .join("Rostod")
+            .join("icons")
+            .join(format!("{hash:016x}.rst")),
+    )
+}
+
+fn read_cached(path: &Path, stamp: u64) -> Option<ColorImage> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 20 || &data[0..4] != CACHE_MAGIC {
+        return None;
+    }
+    if u64::from_le_bytes(data[4..12].try_into().ok()?) != stamp {
+        return None;
+    }
+    let width = u32::from_le_bytes(data[12..16].try_into().ok()?) as usize;
+    let height = u32::from_le_bytes(data[16..20].try_into().ok()?) as usize;
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let bytes = &data[20..];
+    if bytes.len() != width * height * 4 {
+        return None;
+    }
+    let pixels = bytes
+        .chunks_exact(4)
+        .map(|pixel| Color32::from_rgba_premultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
+        .collect();
+
+    Some(ColorImage {
+        size: [width, height],
+        pixels,
+    })
+}
+
+fn write_cached(path: &Path, stamp: u64, image: &ColorImage) {
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+
+    let mut out = Vec::with_capacity(20 + image.pixels.len() * 4);
+    out.extend_from_slice(CACHE_MAGIC);
+    out.extend_from_slice(&stamp.to_le_bytes());
+    out.extend_from_slice(&(image.size[0] as u32).to_le_bytes());
+    out.extend_from_slice(&(image.size[1] as u32).to_le_bytes());
+    for pixel in &image.pixels {
+        out.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
+    }
+
+    // Write through a temporary file so a killed process can't leave a
+    // half-written icon behind.
+    let temp = path.with_extension("tmp");
+    if std::fs::write(&temp, out).is_ok() {
+        let _ = std::fs::rename(&temp, path);
+    }
+}
+
+fn extract(parsing_name: &str) -> Result<ColorImage, String> {
+    unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None)
+                .map_err(|e| format!("item: {e}"))?;
+        let size = SIZE {
+            cx: ICON_PX as i32,
+            cy: ICON_PX as i32,
+        };
+        let bitmap = factory
+            .GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+            .map_err(|e| format!("image: {e}"))?;
+        let image = bitmap_to_image(bitmap);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        image
+    }
+}
+
+unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
+    let mut header = BITMAP::default();
+    if GetObjectW(
+        HGDIOBJ(bitmap.0),
+        std::mem::size_of::<BITMAP>() as i32,
+        Some(&mut header as *mut _ as *mut _),
+    ) == 0
+    {
+        return Err("GetObjectW failed".to_string());
+    }
+
+    let width = header.bmWidth;
+    let height = header.bmHeight;
+    if width <= 0 || height <= 0 || width > 1024 || height > 1024 {
+        return Err(format!("bad bitmap size {width}x{height}"));
+    }
+
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: -height, // top-down rows
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: 0, // BI_RGB
+        ..Default::default()
+    };
+
+    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+    let dc = GetDC(None);
+    let rows = GetDIBits(
+        dc,
+        bitmap,
+        0,
+        height as u32,
+        Some(pixels.as_mut_ptr() as *mut _),
+        &mut info,
+        DIB_RGB_COLORS,
+    );
+    ReleaseDC(None, dc);
+    if rows == 0 {
+        return Err("GetDIBits returned 0 rows".to_string());
+    }
+
+    // The DIB is BGRA; egui wants RGBA.
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+
+    // Some shell bitmaps come back without an alpha channel.
+    if !pixels.chunks_exact(4).any(|pixel| pixel[3] != 0) {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+    }
+
+    // Premultiplied pixels never exceed their alpha; straight ones can.
+    let straight = pixels.chunks_exact(4).any(|pixel| {
+        pixel[3] > 0 && pixel[3] < 255 && pixel[0].max(pixel[1]).max(pixel[2]) > pixel[3]
+    });
+
+    let size = [width as usize, height as usize];
+    Ok(if straight {
+        ColorImage::from_rgba_unmultiplied(size, &pixels)
+    } else {
+        ColorImage::from_rgba_premultiplied(size, &pixels)
+    })
+}

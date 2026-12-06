@@ -1,0 +1,98 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod apps;
+mod icons;
+mod settings;
+mod single;
+mod sync;
+mod theme;
+mod tray;
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+fn main() -> eframe::Result<()> {
+    let index = apps::build_index();
+
+    // `rostod.exe --scan` prints the discovered app index and exits.
+    if std::env::args().any(|a| a == "--scan") {
+        let theme = theme::Theme::load();
+        println!(
+            "theme:   {} (accent #{:02X}{:02X}{:02X})",
+            if theme.dark { "dark" } else { "light" },
+            theme.accent.r(),
+            theme.accent.g(),
+            theme.accent.b()
+        );
+        for entry in &index {
+            println!(
+                "{:<40} {:<10} {}",
+                entry.name,
+                entry.category().label(),
+                entry.target_label()
+            );
+        }
+        println!("\n{} apps indexed", index.len());
+        return Ok(());
+    }
+
+    // `rostod.exe --icons` reports which apps yield a real icon, and how many
+    // came from the disk cache.
+    if std::env::args().any(|a| a == "--icons") {
+        let store = apps::store_apps();
+        let (mut ok, mut cached, mut missing) = (0, 0, 0);
+        for entry in index.iter().chain(store.iter()) {
+            match icons::warm(entry) {
+                Ok((w, h, hit)) => {
+                    ok += 1;
+                    if hit {
+                        cached += 1;
+                    }
+                    println!(
+                        "ok    {:<40} {}x{}{}",
+                        entry.name,
+                        w,
+                        h,
+                        if hit { "  cached" } else { "" }
+                    );
+                }
+                Err(reason) => {
+                    missing += 1;
+                    println!("none  {:<40} {reason}  [{}]", entry.name, entry.parsing_name());
+                }
+            }
+        }
+        println!("\n{ok} icons ({cached} cached), {missing} missing");
+        return Ok(());
+    }
+
+    // One instance per session; a second launch raises the running one.
+    let _guard = match single::acquire() {
+        single::Acquired::Primary(guard) => guard,
+        single::Acquired::Secondary => {
+            single::ask_existing_to_show();
+            return Ok(());
+        }
+    };
+
+    let show_requested = Arc::new(AtomicBool::new(false));
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Rostod")
+            .with_inner_size([app::WIN_W, app::WIN_H])
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_always_on_top(),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Rostod",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::RostodApp::new(cc, index, show_requested)))),
+    )
+}

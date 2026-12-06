@@ -1,0 +1,406 @@
+//! Persisted preferences (`%APPDATA%\Rostod\settings`).
+
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode {
+    Category,
+    NameGrid,
+    NameList,
+}
+
+impl ViewMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewMode::Category => "Category",
+            ViewMode::NameGrid => "Name grid",
+            ViewMode::NameList => "Name list",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::Category => "category",
+            ViewMode::NameGrid => "name-grid",
+            ViewMode::NameList => "name-list",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "category" => Some(ViewMode::Category),
+            "name-grid" => Some(ViewMode::NameGrid),
+            "name-list" => Some(ViewMode::NameList),
+            _ => None,
+        }
+    }
+}
+
+/// One entry of the Pinned grid: a single app, or a folder of apps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pin {
+    App(String),
+    Folder { name: String, apps: Vec<String> },
+}
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub view: ViewMode,
+    /// The Pinned section remembers "Show more" like the Start menu does.
+    pub pins_expanded: bool,
+    /// Pinned entries in grid order.
+    pub pins: Vec<Pin>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            view: ViewMode::Category,
+            pins_expanded: false,
+            pins: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Whether the app is pinned, either on its own or inside a folder.
+    pub fn is_pinned(&self, key: &str) -> bool {
+        self.pins.iter().any(|pin| match pin {
+            Pin::App(pinned) => pinned == key,
+            Pin::Folder { apps, .. } => apps.iter().any(|member| member == key),
+        })
+    }
+
+    /// Every pinned app key, including folder members.
+    pub fn pinned_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for pin in &self.pins {
+            match pin {
+                Pin::App(key) => keys.push(key.clone()),
+                Pin::Folder { apps, .. } => keys.extend(apps.iter().cloned()),
+            }
+        }
+        keys
+    }
+
+    /// Pin an app; Start puts a new pin at the end of the grid.
+    pub fn pin_app(&mut self, key: &str) -> bool {
+        if self.is_pinned(key) {
+            return false;
+        }
+        self.pins.push(Pin::App(key.to_string()));
+        true
+    }
+
+    /// Unpin an app wherever it is, dissolving a folder left with one pin.
+    pub fn unpin(&mut self, key: &str) {
+        for pin in &mut self.pins {
+            if let Pin::Folder { apps, .. } = pin {
+                apps.retain(|member| member != key);
+            }
+        }
+        self.pins
+            .retain(|pin| !matches!(pin, Pin::App(pinned) if pinned == key));
+        self.dissolve_singletons();
+    }
+
+    /// "Move to front": promote the app out of any folder to the first slot.
+    pub fn move_to_front(&mut self, key: &str) {
+        let mut was_pinned = false;
+        for pin in &mut self.pins {
+            if let Pin::Folder { apps, .. } = pin {
+                if apps.iter().any(|member| member == key) {
+                    was_pinned = true;
+                }
+                apps.retain(|member| member != key);
+            }
+        }
+        if self
+            .pins
+            .iter()
+            .any(|pin| matches!(pin, Pin::App(pinned) if pinned == key))
+        {
+            was_pinned = true;
+        }
+        self.pins
+            .retain(|pin| !matches!(pin, Pin::App(pinned) if pinned == key));
+        self.dissolve_singletons();
+        if was_pinned {
+            self.pins.insert(0, Pin::App(key.to_string()));
+        }
+    }
+
+    /// Move one pin in front of another while dragging, keeping the dragged
+    /// entry's identity.
+    pub fn reorder(&mut self, dragged: &str, target: &str) {
+        let (Some(from), Some(to)) = (
+            self.entry_index(dragged),
+            self.entry_index(target),
+        ) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        let moved = self.pins.remove(from);
+        self.pins.insert(to.min(self.pins.len()), moved);
+    }
+
+    /// Drag one pin onto another: they become a folder where the leftmost of
+    /// the two sat.
+    pub fn group(&mut self, dragged: &str, target: &str) -> bool {
+        let (Some(a), Some(b)) = (self.entry_index(dragged), self.entry_index(target)) else {
+            return false;
+        };
+        let (early, late) = if a < b { (dragged, target) } else { (target, dragged) };
+        self.pins.retain(
+            |pin| !matches!(pin, Pin::App(key) if key == early || key == late),
+        );
+        let at = a.min(b).min(self.pins.len());
+        self.pins.insert(
+            at,
+            Pin::Folder {
+                name: "Folder".to_string(),
+                apps: vec![early.to_string(), late.to_string()],
+            },
+        );
+        true
+    }
+
+    /// Drag a pin onto an existing folder tile.
+    pub fn add_to_folder(&mut self, folder: &str, key: &str) -> bool {
+        self.pins
+            .retain(|pin| !matches!(pin, Pin::App(pinned) if pinned == key));
+        let Some(Pin::Folder { apps, .. }) = self
+            .pins
+            .iter_mut()
+            .find(|pin| matches!(pin, Pin::Folder { name, .. } if name == folder))
+        else {
+            return false;
+        };
+        if !apps.iter().any(|member| member == key) {
+            apps.push(key.to_string());
+        }
+        true
+    }
+
+    /// Apps inside a pinned folder, in order.
+    #[cfg(test)]
+    pub fn folder_apps(&self, name: &str) -> Option<&[String]> {
+        self.pins.iter().find_map(|pin| match pin {
+            Pin::Folder { name: folder, apps } if folder == name => Some(apps.as_slice()),
+            _ => None,
+        })
+    }
+
+    /// Start removes a pin folder once only one pin is left; that pin stays.
+    fn dissolve_singletons(&mut self) {
+        let mut rebuilt = Vec::with_capacity(self.pins.len());
+        for pin in std::mem::take(&mut self.pins) {
+            match pin {
+                Pin::Folder { apps, name } => match apps.len() {
+                    0 => {}
+                    1 => rebuilt.push(Pin::App(apps.into_iter().next().unwrap_or_default())),
+                    _ => rebuilt.push(Pin::Folder { name, apps }),
+                },
+                app => rebuilt.push(app),
+            }
+        }
+        self.pins = rebuilt;
+    }
+
+    /// Index of the top-level entry for this app (folders are not entries).
+    fn entry_index(&self, key: &str) -> Option<usize> {
+        self.pins
+            .iter()
+            .position(|pin| matches!(pin, Pin::App(pinned) if pinned == key))
+    }
+}
+
+fn settings_file() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(base).join("Rostod").join("settings"))
+}
+
+/// `None` means there is no saved configuration yet.
+pub fn load() -> Option<Settings> {
+    Some(parse(&std::fs::read_to_string(settings_file()?).ok()?))
+}
+
+pub fn save(settings: &Settings) {
+    let Some(path) = settings_file() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, render(settings));
+}
+
+fn parse(text: &str) -> Settings {
+    let mut settings = Settings::default();
+
+    for line in text.lines() {
+        let line = line.trim_end();
+        if let Some(value) = line.strip_prefix("view=") {
+            if let Some(mode) = ViewMode::parse(value) {
+                settings.view = mode;
+            }
+        } else if let Some(value) = line.strip_prefix("pins_expanded=") {
+            settings.pins_expanded = value == "1" || value.eq_ignore_ascii_case("true");
+        } else if let Some(value) = line.strip_prefix("pin=") {
+            if !value.is_empty() {
+                settings.pins.push(Pin::App(value.to_string()));
+            }
+        } else if let Some(value) = line.strip_prefix("folder=") {
+            let mut parts = value.split('\t');
+            let name = parts.next().unwrap_or("Folder");
+            let apps: Vec<String> = parts
+                .filter(|key| !key.is_empty())
+                .map(|key| key.to_string())
+                .collect();
+            if apps.len() >= 2 {
+                settings.pins.push(Pin::Folder {
+                    name: name.to_string(),
+                    apps,
+                });
+            }
+        }
+    }
+
+    settings
+}
+
+fn render(settings: &Settings) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("view={}\n", settings.view.as_str()));
+    out.push_str(&format!(
+        "pins_expanded={}\n",
+        if settings.pins_expanded { 1 } else { 0 }
+    ));
+    for pin in &settings.pins {
+        match pin {
+            Pin::App(key) => out.push_str(&format!("pin={key}\n")),
+            Pin::Folder { name, apps } => {
+                out.push_str(&format!("folder={name}\t{}\n", apps.join("\t")));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings_with(keys: &[&str]) -> Settings {
+        let mut settings = Settings::default();
+        for key in keys {
+            settings.pin_app(key);
+        }
+        settings
+    }
+
+    #[test]
+    fn dragging_one_pin_onto_another_makes_a_folder_in_grid_order() {
+        let mut settings = settings_with(&["a", "b", "c"]);
+
+        // Drag "c" onto "b": the folder takes the leftmost slot, and its
+        // contents keep grid order.
+        assert!(settings.group("c", "b"));
+
+        assert_eq!(
+            settings.pins,
+            vec![
+                Pin::App("a".to_string()),
+                Pin::Folder {
+                    name: "Folder".to_string(),
+                    apps: vec!["b".to_string(), "c".to_string()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_disappears_when_one_pin_is_left() {
+        let mut settings = settings_with(&["a", "b", "c"]);
+        settings.group("c", "b");
+
+        settings.unpin("c");
+
+        assert_eq!(
+            settings.pins,
+            vec![
+                Pin::App("a".to_string()),
+                Pin::App("b".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pin_can_be_dragged_into_an_existing_folder() {
+        let mut settings = settings_with(&["a", "b", "c", "d"]);
+        settings.group("c", "b");
+
+        assert!(settings.add_to_folder("Folder", "d"));
+
+        assert_eq!(
+            settings.folder_apps("Folder"),
+            Some(["b".to_string(), "c".to_string(), "d".to_string()].as_slice())
+        );
+        // It moved out of the grid and into the folder.
+        assert_eq!(settings.pinned_keys().len(), 4);
+        assert!(!settings
+            .pins
+            .iter()
+            .any(|pin| matches!(pin, Pin::App(key) if key == "d")));
+    }
+
+    #[test]
+    fn move_to_front_pulls_a_pin_out_of_its_folder() {
+        let mut settings = settings_with(&["a", "b", "c"]);
+        settings.group("c", "b");
+
+        settings.move_to_front("c");
+
+        assert_eq!(settings.pins.first(), Some(&Pin::App("c".to_string())));
+        assert_eq!(
+            settings.pins,
+            vec![
+                Pin::App("c".to_string()),
+                Pin::App("a".to_string()),
+                Pin::App("b".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn unpinning_a_folder_member_keeps_the_rest() {
+        let mut settings = settings_with(&["a", "b", "c", "d"]);
+        settings.group("b", "a");
+        settings.add_to_folder("Folder", "c");
+
+        settings.unpin("a");
+
+        assert_eq!(
+            settings.folder_apps("Folder"),
+            Some(["b".to_string(), "c".to_string()].as_slice())
+        );
+        assert!(settings.is_pinned("b"));
+        assert!(!settings.is_pinned("a"));
+    }
+
+    #[test]
+    fn folders_survive_a_save_and_load() {
+        let mut settings = settings_with(&["a", "b", "c"]);
+        settings.group("c", "b");
+        settings.pins_expanded = true;
+        settings.view = ViewMode::NameList;
+
+        let restored = parse(&render(&settings));
+
+        assert_eq!(restored.pins, settings.pins);
+        assert_eq!(restored.view, ViewMode::NameList);
+        assert!(restored.pins_expanded);
+    }
+}
