@@ -1,0 +1,143 @@
+# Checks Rostod, then builds its installer and portable zip (Windows x64, not code-signed). On the
+# release branch it also drafts the GitHub release; publishing it is done by hand.
+name: Release
+
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned, so that a release is built with the Rust that Rostod was tested with.
+      - name: Install Rust
+        env:
+          RUST_VERSION: "1.100.1"
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+
+      - name: Check that Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - name: Read the version
+        id: version
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object { $_.name -eq 'rostod-app' }).version
+          if (-not $version) { throw "cargo metadata gave no version for rostod-app." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test
+        shell: pwsh
+        run: cargo test --locked --workspace
+
+      - name: Install WiX
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build the installer
+        shell: pwsh
+        run: ./tools/build-installer.ps1
+
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $name = "Rostod-$env:VERSION-x64"
+          $output = (New-Item -ItemType Directory -Force dist/release).FullName
+
+          # An MSI version is numbers only, so the build script's file name has no "-rc.1".
+          $built = "target/installer/Rostod-$($env:VERSION -replace '[-+].*$')-x64.msi"
+          $msi = Join-Path $output "$name.msi"
+          Copy-Item -LiteralPath $built -Destination $msi
+
+          $zip = Join-Path $output "$name-portable.zip"
+          Compress-Archive -LiteralPath target/release/rostod.exe, LICENSE -DestinationPath $zip -Force
+
+          # sha256sum's format: lower-case hash, two spaces, bare name, LF.
+          $sums = foreach ($file in $msi, $zip) {
+              "{0}  {1}`n" -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $file -Leaf)
+          }
+          [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS.txt'), ($sums -join ''))
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rostod-${{ steps.version.outputs.version }}-windows-x64
+          path: dist/release/
+          if-no-files-found: error
+
+  draft:
+    name: Draft the release
+    needs: build
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rostod-${{ needs.build.outputs.version }}-windows-x64
+          path: dist
+
+      - name: Create or update the draft release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sha256sum --check --strict SHA256SUMS.txt
+          tag="v$VERSION"
+          title="Rostod $tag"
+          prerelease=false
+          if [[ $VERSION == *-* ]]; then prerelease=true; fi
+          files=(*.msi *.zip SHA256SUMS.txt)
+          refuse() {
+            echo "::error::$1 A published release is never changed: raise the version in Cargo.toml."
+            exit 1
+          }
+
+          drafts=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$tag\") | .draft")
+          if grep -qx false <<< "$drafts"; then refuse "$tag is already released."; fi
+          tagged=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+          if [[ -n $tagged && $tagged != "$GITHUB_SHA" ]]; then refuse "The tag $tag already exists on another commit."; fi
+
+          if [[ -z $drafts ]]; then
+            gh release create "$tag" "${files[@]}" --draft --prerelease="$prerelease" \
+              --target "$GITHUB_SHA" --title "$title" --generate-notes
+          else
+            notes=$(gh api "repos/$GH_REPO/releases/generate-notes" \
+              -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body)
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" --target "$GITHUB_SHA" --title "$title" \
+              --prerelease="$prerelease" --notes "$notes"
+          fi

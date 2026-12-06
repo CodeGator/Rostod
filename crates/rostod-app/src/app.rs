@@ -15,28 +15,29 @@ use global_hotkey::hotkey::HotKey;
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use crate::apps::{self, AppEntry};
-use crate::context;
-use crate::hotkey::{hotkey_from_text, pretty_hotkey, register_hotkey};
-use crate::icons;
+use crate::about::{about_window, AboutState};
 use crate::menu::{app_menu, AppCommand};
-use crate::monitors;
-use crate::plan::{
-    DropTarget, Header, Item, PinCell, Plan, Row, CARD_H, GAP, INDENT, LIST_H, PIN_COLS, PIN_GAP,
-    PIN_GUTTER, PIN_H, PIN_ROWS,
-};
 use crate::prefs::{
     close_button, gear_button, keys_page, nav_item, pref_row, pref_section, startup_page,
     themes_page, PrefPage,
 };
-use crate::settings::{self, Anchor, MonitorChoice, Pin, Settings, ViewMode};
-use crate::single;
-use crate::startup;
-use crate::sync;
 use crate::tabs::TabView;
-use crate::taskbar;
-use crate::theme::Theme;
-use crate::tray;
+use rostod_core::apps::{self, AppEntry};
+use rostod_core::plan::{
+    DropTarget, Header, Item, PinCell, Plan, Row, CARD_H, GAP, INDENT, LIST_H, PIN_COLS, PIN_GAP,
+    PIN_GUTTER, PIN_H, PIN_ROWS,
+};
+use rostod_core::settings::{self, Anchor, MonitorChoice, Pin, Settings, ViewMode};
+use rostod_windows::context;
+use rostod_windows::hotkey::{hotkey_from_text, pretty_hotkey, register_hotkey};
+use rostod_windows::icons;
+use rostod_windows::monitors;
+use rostod_windows::single;
+use rostod_windows::startup;
+use rostod_windows::sync;
+use rostod_windows::taskbar;
+use rostod_windows::theme::Theme;
+use rostod_windows::tray;
 
 pub const WIN_W: f32 = 760.0;
 pub const WIN_H: f32 = 600.0;
@@ -103,6 +104,9 @@ pub struct RostodApp {
     preferences_open: bool,
     preferences_opened: Instant,
     pref_page: PrefPage,
+    /// The About window, opened from the footer.
+    about_open: bool,
+    about: AboutState,
     /// The registered global summon shortcut, if one took.
     hotkey: Option<HotKey>,
     /// Whether the Key bindings page is waiting for a key press.
@@ -251,6 +255,8 @@ impl RostodApp {
             preferences_open: false,
             preferences_opened: Instant::now(),
             pref_page: PrefPage::General,
+            about_open: false,
+            about: AboutState::default(),
             hotkey,
             recording_hotkey: false,
             hotkey_note: None,
@@ -436,6 +442,7 @@ impl RostodApp {
         self.open_folder = None;
         self.view_menu_open = false;
         self.preferences_open = false;
+        self.about_open = false;
         self.tabs.clear();
         self.ever_focused = false;
     }
@@ -456,6 +463,7 @@ impl RostodApp {
             self.open_folder = None;
             self.view_menu_open = false;
             self.preferences_open = false;
+            self.about_open = false;
             self.tabs.picker = None;
             self.tabs.editor = None;
             self.tabs.drag = None;
@@ -691,6 +699,8 @@ impl RostodApp {
                 self.view_menu_open = false;
             } else if self.preferences_open {
                 self.preferences_open = false;
+            } else if self.about_open {
+                self.about_open = false;
             } else if self.open_folder.is_some() {
                 self.open_folder = None;
             } else if self.letter_panel {
@@ -1121,7 +1131,7 @@ impl RostodApp {
                             if scrolled {
                                 self.scroll_to_selected = false;
                             }
-                            if plan.len() == 0 {
+                            if plan.is_empty() {
                                 ui.add_space(12.0);
                                 ui.label(
                                     RichText::new("No apps match that search").color(theme.dim),
@@ -1150,6 +1160,13 @@ impl RostodApp {
                             if self.preferences_open {
                                 self.start_at_login = startup::current();
                             }
+                        }
+                        let about = ui.add(
+                            egui::Button::new(RichText::new("About").size(11.0).color(theme.dim))
+                                .frame(false),
+                        );
+                        if about.clicked() {
+                            self.about_open = true;
                         }
                         ui.add_space(10.0);
                         let hint = if self.hotkey_ok {
@@ -1193,6 +1210,15 @@ impl RostodApp {
         self.draw_letter_panel(ctx);
         self.draw_folder_overlay(ctx);
         self.draw_preferences(ctx);
+        self.draw_about(ctx);
+    }
+
+    /// About Rostod, opened from the footer.
+    fn draw_about(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        self.about_open = about_window(ctx, &self.theme, &mut self.about);
     }
 
     /// The strip above the panel: Start, the user's tabs, and `+`.

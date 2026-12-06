@@ -6,29 +6,29 @@ use std::collections::{BTreeMap, HashSet};
 use crate::apps::{AppEntry, Category};
 use crate::settings::ViewMode;
 
-pub(crate) const GAP: f32 = 8.0;
-pub(crate) const INDENT: f32 = 18.0;
-pub(crate) const GRID_COLS: usize = 3;
-pub(crate) const GRID_H: f32 = 50.0;
-pub(crate) const LIST_H: f32 = 39.0;
+pub const GAP: f32 = 8.0;
+pub const INDENT: f32 = 18.0;
+pub const GRID_COLS: usize = 3;
+pub const GRID_H: f32 = 50.0;
+pub const LIST_H: f32 = 39.0;
 /// Pinned tiles, like the Start menu's grid.
-pub(crate) const PIN_COLS: usize = 8;
-pub(crate) const PIN_H: f32 = 104.0;
-pub(crate) const PIN_GAP: f32 = 4.0;
+pub const PIN_COLS: usize = 8;
+pub const PIN_H: f32 = 104.0;
+pub const PIN_GAP: f32 = 4.0;
 /// Category cards per row, each a 2x2 preview with the name below.
-pub(crate) const CARD_COLS: usize = 4;
-pub(crate) const CARD_H: f32 = 150.0;
+pub const CARD_COLS: usize = 4;
+pub const CARD_H: f32 = 150.0;
 
 /// Accent swatches offered on the Themes page.
 /// Breathing room between the fixed Pinned block and the scrolling list.
-pub(crate) const PIN_GUTTER: f32 = 18.0;
-pub(crate) const PIN_ROWS: usize = 2;
+pub const PIN_GUTTER: f32 = 18.0;
+pub const PIN_ROWS: usize = 2;
 /// The Start menu only keeps a category when it holds at least this many apps;
 /// the rest fall into "Other".
-pub(crate) const MIN_GROUP: usize = 3;
+pub const MIN_GROUP: usize = 3;
 
 /// One line of the current view.
-pub(crate) enum Item {
+pub enum Item {
     App(usize),
     Folder {
         name: String,
@@ -48,19 +48,19 @@ pub(crate) enum Item {
 }
 
 /// A resolved pinned entry: an app, or a folder of apps, in grid order.
-pub(crate) enum PinCell {
+pub enum PinCell {
     App(usize),
     Folder { name: String, apps: Vec<usize> },
 }
 
 /// What a pin dragged across the pinned grid is currently over.
-pub(crate) enum DropTarget {
+pub enum DropTarget {
     Pin(String),
     Folder(String),
 }
 
 /// A heading above a group of rows.
-pub(crate) enum Header {
+pub enum Header {
     /// Single initial letter, used by the alphabetical list view.
     Letter(String),
     /// The pinned grid's heading, which carries the Show more/less toggle.
@@ -79,27 +79,27 @@ impl Header {
 
 /// One visual line. Pinned rows and app rows have different geometry, so each
 /// row carries its own column count and height.
-pub(crate) struct Row {
-    pub(crate) header: Option<Header>,
-    pub(crate) items: Vec<Item>,
-    pub(crate) cols: usize,
-    pub(crate) height: f32,
+pub struct Row {
+    pub header: Option<Header>,
+    pub items: Vec<Item>,
+    pub cols: usize,
+    pub height: f32,
     /// Contents of an expanded Start Menu folder are inset.
-    pub(crate) indented: bool,
+    pub indented: bool,
 }
 
 /// Layout of the visible apps for the current view. Both drawing and keyboard
 /// navigation read this, so arrows always match what is on screen.
-pub(crate) struct Plan {
-    pub(crate) rows: Vec<Row>,
-    pub(crate) pinned_total: usize,
+pub struct Plan {
+    pub rows: Vec<Row>,
+    pub pinned_total: usize,
     /// Leading rows that form the fixed Pinned block (header plus grid rows).
-    pub(crate) pinned_rows: usize,
+    pub pinned_rows: usize,
 }
 
 impl Plan {
     /// A plan with no rows, used while a tab page is showing.
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             rows: Vec::new(),
             pinned_total: 0,
@@ -107,7 +107,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn build(
+    pub fn build(
         results: &[usize],
         apps: &[AppEntry],
         mode: ViewMode,
@@ -290,11 +290,15 @@ impl Plan {
         }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn len(&self) -> usize {
         self.rows.iter().map(|row| row.items.len()).sum()
     }
 
-    pub(crate) fn item_at(&self, position: usize) -> Option<&Item> {
+    pub fn item_at(&self, position: usize) -> Option<&Item> {
         let mut seen = 0;
         for row in &self.rows {
             if position < seen + row.items.len() {
@@ -307,7 +311,7 @@ impl Plan {
 
     /// Move a whole row up or down, keeping the column when that row is long
     /// enough.
-    pub(crate) fn vertical(&self, position: usize, direction: isize) -> usize {
+    pub fn vertical(&self, position: usize, direction: isize) -> usize {
         let Some((row, column)) = self.locate(position) else {
             return position;
         };
@@ -322,7 +326,7 @@ impl Plan {
         position
     }
 
-    pub(crate) fn locate(&self, position: usize) -> Option<(usize, usize)> {
+    pub fn locate(&self, position: usize) -> Option<(usize, usize)> {
         let mut seen = 0;
         for (index, row) in self.rows.iter().enumerate() {
             if row.items.is_empty() {
@@ -336,7 +340,7 @@ impl Plan {
         None
     }
 
-    pub(crate) fn position_in(&self, row_index: usize, column: usize) -> usize {
+    pub fn position_in(&self, row_index: usize, column: usize) -> usize {
         let mut seen = 0;
         for (index, row) in self.rows.iter().enumerate() {
             if row.items.is_empty() {

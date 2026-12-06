@@ -25,17 +25,19 @@ use windows_future::IAsyncOperation;
 
 /// The identity shared by the window and its Start entry, so Windows treats
 /// the running app and the shortcut as the same thing when pinning.
-pub(crate) const APP_ID: &str = "CodeGator.Rostod";
+pub const APP_ID: &str = "CodeGator.Rostod";
 
 /// Give this process the same identity as the Start entry. Must run before
 /// the window is created.
-pub(crate) fn set_process_app_id() {
+pub fn set_process_app_id() {
     let app_id = wide(OsStr::new(APP_ID));
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr())) };
 }
 
-/// Create or refresh the per-user Start entry that pinning needs.
-pub(crate) fn ensure_start_entry(accent: Color32) -> Result<(), String> {
+/// Create or refresh the per-user Start entry that pinning needs. An
+/// installed copy leaves this to its installer, which owns an all-users entry
+/// with the same AppUserModelID.
+pub fn ensure_start_entry(accent: Color32) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("Could not find Rostod's own path: {err}"))?;
     let Some(appdata) = std::env::var_os("APPDATA") else {
@@ -47,6 +49,17 @@ pub(crate) fn ensure_start_entry(accent: Color32) -> Result<(), String> {
     std::fs::create_dir_all(&programs)
         .map_err(|err| format!("Could not open the Start menu folder: {err}"))?;
     let shortcut = programs.join("Rostod.lnk");
+    if in_program_files(&exe) {
+        // The installer owns the all-users entry. Remove a per-user entry left
+        // by an earlier portable run so the two cannot compete.
+        let machine = std::env::var_os("PROGRAMDATA").map(|root| {
+            PathBuf::from(root).join(r"Microsoft\Windows\Start Menu\Programs\Rostod.lnk")
+        });
+        if machine.is_some_and(|path| path.is_file()) {
+            let _ = std::fs::remove_file(&shortcut);
+            return Ok(());
+        }
+    }
 
     let icon = appdata.join(r"Rostod\rostod.ico");
     crate::icon::write_ico(&icon, accent)
@@ -106,7 +119,7 @@ pub(crate) fn ensure_start_entry(accent: Color32) -> Result<(), String> {
 ///
 /// Must be called on the foreground UI thread; the returned operation is
 /// polled by the panel while the prompt is up.
-pub(crate) fn request_pin() -> Result<IAsyncOperation<bool>, String> {
+pub fn request_pin() -> Result<IAsyncOperation<bool>, String> {
     let manager = TaskbarManager::GetDefault()
         .map_err(|err| format!("This Windows build cannot pin apps: {err}"))?;
     if !manager.IsSupported().unwrap_or(false) {
@@ -122,6 +135,22 @@ pub(crate) fn request_pin() -> Result<IAsyncOperation<bool>, String> {
 
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+/// Whether this is the installed copy under Program Files, rather than a
+/// development or portable build that has to make its own Start entry.
+fn in_program_files(exe: &Path) -> bool {
+    let exe = exe.to_string_lossy().to_lowercase();
+    ["PROGRAMFILES", "PROGRAMW6432"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .any(|root| {
+            let root = PathBuf::from(root)
+                .to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_lowercase();
+            !root.is_empty() && exe.starts_with(&format!("{root}\\"))
+        })
 }
 
 fn app_user_model_id() -> PROPERTYKEY {

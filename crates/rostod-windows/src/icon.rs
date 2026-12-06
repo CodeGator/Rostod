@@ -9,7 +9,7 @@ const SIZE: usize = 32;
 const RADIUS: f32 = 7.0;
 
 /// The tile at 32 x 32, as RGBA bytes.
-pub(crate) fn rgba(accent: Color32) -> Vec<u8> {
+pub fn rgba(accent: Color32) -> Vec<u8> {
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
 
     for y in 0..SIZE {
@@ -45,7 +45,7 @@ pub(crate) fn rgba(accent: Color32) -> Vec<u8> {
 }
 
 /// A Windows icon file holding the tile, for shortcuts and the taskbar.
-pub(crate) fn ico(accent: Color32) -> Vec<u8> {
+pub fn ico(accent: Color32) -> Vec<u8> {
     let pixels = rgba(accent);
     let mask_bytes = SIZE * 4; // 1 bit per pixel, each row padded to 4 bytes
     let image_bytes = 40 + SIZE * SIZE * 4 + mask_bytes;
@@ -88,7 +88,7 @@ pub(crate) fn ico(accent: Color32) -> Vec<u8> {
 }
 
 /// Write the tile as an icon file, creating its folder if needed.
-pub(crate) fn write_ico(path: &Path, accent: Color32) -> std::io::Result<()> {
+pub fn write_ico(path: &Path, accent: Color32) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

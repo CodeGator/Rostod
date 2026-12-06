@@ -8,7 +8,7 @@
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use crate::apps::AppEntry;
+use rostod_core::apps::AppEntry;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -30,7 +30,7 @@ pub fn export_layout() -> Option<Vec<PinEntry>> {
     // quoted path lets PowerShell evaluate `$(...)` inside it.
     let path =
         std::env::temp_dir().join(format!("rostod-start-layout-{}.json", std::process::id()));
-    let status = Command::new(crate::sys::system32("powershell.exe"))
+    let status = Command::new(rostod_core::sys::system32("powershell.exe"))
         .env("ROSTOD_LAYOUT", &path)
         .args([
             "-NoProfile",
@@ -201,7 +201,7 @@ fn expand_env(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::Target;
+    use rostod_core::apps::Target;
     use std::path::PathBuf;
 
     fn app(name: &str, key: &str) -> AppEntry {

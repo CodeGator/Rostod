@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use eframe::egui;
 
-use crate::settings::{self, Settings, Tab};
+use rostod_core::settings::{self, Settings, Tab};
 
 /// Which tab is showing and what the strip has open.
 pub struct TabView {

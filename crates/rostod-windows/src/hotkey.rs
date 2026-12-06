@@ -5,7 +5,7 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
 
 /// Register the saved summon shortcut, reporting whether it took.
-pub(crate) fn register_hotkey(text: &str) -> (Option<GlobalHotKeyManager>, Option<HotKey>, bool) {
+pub fn register_hotkey(text: &str) -> (Option<GlobalHotKeyManager>, Option<HotKey>, bool) {
     let manager = GlobalHotKeyManager::new().ok();
     let Some(hotkey) = hotkey_from_text(text) else {
         return (manager, None, false);
@@ -18,7 +18,7 @@ pub(crate) fn register_hotkey(text: &str) -> (Option<GlobalHotKeyManager>, Optio
 }
 
 /// Parse `ctrl+alt+space` into a global hotkey.
-pub(crate) fn hotkey_from_text(text: &str) -> Option<HotKey> {
+pub fn hotkey_from_text(text: &str) -> Option<HotKey> {
     let mut modifiers = Modifiers::empty();
     let mut code = None;
     for part in text.split('+') {
@@ -34,7 +34,7 @@ pub(crate) fn hotkey_from_text(text: &str) -> Option<HotKey> {
 }
 
 /// `Ctrl + Alt + Space` from `ctrl+alt+space`.
-pub(crate) fn pretty_hotkey(text: &str) -> String {
+pub fn pretty_hotkey(text: &str) -> String {
     text.split('+')
         .map(|part| {
             let part = part.trim();
@@ -108,7 +108,7 @@ fn code_for(name: &str) -> Option<Code> {
 }
 
 /// `ctrl+alt+r` from a captured press, when it can be a global shortcut.
-pub(crate) fn hotkey_text(modifiers: &egui::Modifiers, key: egui::Key) -> Option<String> {
+pub fn hotkey_text(modifiers: &egui::Modifiers, key: egui::Key) -> Option<String> {
     // Without Ctrl or Alt a global shortcut would swallow ordinary typing.
     if !(modifiers.ctrl || modifiers.alt) {
         return None;

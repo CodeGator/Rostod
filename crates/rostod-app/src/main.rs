@@ -1,27 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod app;
-mod apps;
-mod context;
-mod hotkey;
-mod icon;
-mod icons;
 mod menu;
-mod monitors;
-mod plan;
 mod prefs;
-mod settings;
-mod single;
-mod startup;
-mod sync;
-mod sys;
 mod tabs;
-mod taskbar;
-mod theme;
-mod tray;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+
+use rostod_core::apps;
+use rostod_windows::{icon, icons, single, startup, taskbar, theme};
 
 fn main() -> eframe::Result<()> {
     let index = apps::build_index();

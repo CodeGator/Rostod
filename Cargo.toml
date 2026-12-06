@@ -1,10 +1,20 @@
-[package]
-name = "rostod"
+[workspace]
+resolver = "2"
+members = [
+    "crates/rostod-core",
+    "crates/rostod-windows",
+    "crates/rostod-app",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
-description = "A fast, keyboard-first Start menu replacement for Windows"
+license = "MIT"
+rust-version = "1.100"
 
-[dependencies]
+[workspace.dependencies]
+rostod-core = { path = "crates/rostod-core" }
+rostod-windows = { path = "crates/rostod-windows" }
 eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.29"
 global-hotkey = "0.6"

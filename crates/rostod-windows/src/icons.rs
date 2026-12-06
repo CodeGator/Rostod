@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 
-use crate::apps::AppEntry;
+use rostod_core::apps::AppEntry;
 
 /// Rendered at 64 px so the icon stays sharp when Windows scales the UI.
 const ICON_PX: u32 = 64;

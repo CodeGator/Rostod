@@ -38,22 +38,42 @@ the apps for one kind of work can sit together without cluttering Start.
 ## Requirements
 
 Windows 11 (x64) and a stable Rust toolchain. The release profile enables LTO and strips symbols.
+The installer additionally needs the [WiX Toolset](https://wixtoolset.org/) 4 or later
+(`dotnet tool install --global wix`).
 
 ## Development
+
+The Rust code is a workspace:
+
+| Crate | Purpose |
+|---|---|
+| `rostod-core` | App discovery and index, settings and menu layout |
+| `rostod-windows` | Shell icons, monitors, startup, single instance, hotkey, tray, theme and taskbar pinning |
+| `rostod-app` | The egui/eframe application and the `rostod` binary |
 
 Build the release binary and run it:
 
 ```console
-cargo build --release
-cargo run --release
+cargo build --release -p rostod-app
+cargo run --release -p rostod-app
 ```
+
+Build the Windows installer (output: `target\installer\Rostod-<version>-x64.msi`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
+```
+
+The MSI installs Rostod to Program Files for all users, adds an all-users Start shortcut carrying
+Rostod's AppUserModelID, and registers the app in Windows' installed-apps list for clean upgrades
+and removal. The release workflow builds the MSI, a portable ZIP and `SHA256SUMS.txt`.
 
 Before opening a pull request, please make sure the checks pass:
 
 ```console
-cargo test
-cargo clippy --all-targets
-cargo fmt --check
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 ```
 
 Settings are stored as `key=value` lines in `%APPDATA%\Rostod\settings`; delete that file to reset

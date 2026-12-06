@@ -2,8 +2,8 @@
 
 use eframe::egui;
 
-use crate::apps::{AppEntry, Target};
-use crate::settings::Tab;
+use rostod_core::apps::{AppEntry, Target};
+use rostod_core::settings::Tab;
 
 /// A right-click menu choice that changes state or hands work to the shell.
 #[derive(Clone, PartialEq, Eq, Debug)]

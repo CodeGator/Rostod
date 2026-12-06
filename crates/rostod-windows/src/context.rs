@@ -11,7 +11,7 @@ use winreg::enums::{
 };
 use winreg::RegKey;
 
-use crate::apps::{AppEntry, Target};
+use rostod_core::apps::{AppEntry, Target};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -167,7 +167,7 @@ fn powershell(script: &str) -> bool {
 fn run(program: &str, args: &[String]) -> bool {
     // Every caller names a System32 tool; resolve it so a planted executable
     // beside Rostod is never picked up by CreateProcess.
-    Command::new(crate::sys::system32(program))
+    Command::new(rostod_core::sys::system32(program))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()

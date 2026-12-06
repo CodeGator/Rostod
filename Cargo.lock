@@ -2107,12 +2107,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "rostod"
+name = "rostod-app"
 version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
  "global-hotkey",
+ "rostod-core",
+ "rostod-windows",
+ "windows-future",
+]
+
+[[package]]
+name = "rostod-core"
+version = "0.1.0"
+
+[[package]]
+name = "rostod-windows"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "global-hotkey",
+ "rostod-core",
  "tray-icon",
  "windows",
  "windows-future",

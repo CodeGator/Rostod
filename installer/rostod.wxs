@@ -1,0 +1,66 @@
+<!--
+  Rostod Windows installer (WiX Toolset v4/v5).
+  Built by tools/build-installer.ps1, which passes Version, BinDir, AssetsDir
+  and Manufacturer.
+
+  UpgradeCode must never change: it is how Windows recognises a newer Rostod
+  as an upgrade of an installed one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Rostod"
+           Manufacturer="$(var.Manufacturer)"
+           Version="$(var.Version)"
+           UpgradeCode="4D47CCE2-11E2-4649-AFC6-1A10E4E03C8C"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Rostod is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="rostod.ico" SourceFile="$(var.AssetsDir)\rostod.ico" />
+    <Property Id="ARPPRODUCTICON" Value="rostod.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Rostod">
+        <Component Id="MainExecutable" Guid="3243297E-FD37-4FC9-9C4F-20CE1ABD8A0C">
+          <File Id="RostodExe" Source="$(var.BinDir)\rostod.exe" KeyPath="yes" />
+          <File Id="RostodIconFile" Source="$(var.AssetsDir)\rostod.ico" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- The Start entry is what TaskbarManager matches for taskbar pinning.
+         ShortcutProperty puts the same AppUserModelID on the shortcut that
+         Rostod sets on its process. -->
+    <!-- The all-users Start menu is ProgramData\Microsoft\Windows\Start Menu\Programs.
+         Being outside a user profile keeps this component per-machine, matching the
+         Program Files install and its HKLM keypath. -->
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="CommonMicrosoftFolder" Name="Microsoft">
+        <Directory Id="CommonWindowsFolder" Name="Windows">
+          <Directory Id="CommonStartMenuFolder" Name="Start Menu">
+            <Directory Id="RostodCommonPrograms" Name="Programs">
+              <Component Id="StartMenuShortcut" Guid="63D7F421-E13A-4002-B5FC-592D64A7881F">
+                <Shortcut Id="StartMenuShortcut"
+                          Name="Rostod"
+                          Description="A fast, keyboard-first Start menu replacement"
+                          Target="[INSTALLFOLDER]rostod.exe"
+                          WorkingDirectory="INSTALLFOLDER"
+                          Icon="rostod.ico">
+                  <ShortcutProperty Key="System.AppUserModel.ID" Value="CodeGator.Rostod" />
+                </Shortcut>
+                <RegistryValue Root="HKLM" Key="Software\CodeGator\Rostod" Name="StartMenuShortcut"
+                               Type="integer" Value="1" KeyPath="yes" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Rostod">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

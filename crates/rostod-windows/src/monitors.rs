@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use crate::settings::{Anchor, MonitorChoice};
+use rostod_core::settings::{Anchor, MonitorChoice};
 
 /// `MONITORINFOF_PRIMARY`.
 const PRIMARY: u32 = 1;

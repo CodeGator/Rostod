@@ -1,0 +1,19 @@
+[package]
+name = "rostod-app"
+description = "Rostod desktop application: a fast, keyboard-first Start menu replacement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rostod"
+path = "src/main.rs"
+
+[dependencies]
+rostod-core.workspace = true
+rostod-windows.workspace = true
+eframe.workspace = true
+egui.workspace = true
+global-hotkey.workspace = true
+windows-future.workspace = true

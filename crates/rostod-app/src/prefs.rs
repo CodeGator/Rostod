@@ -5,9 +5,9 @@ use eframe::egui::{
     Vec2,
 };
 
-use crate::hotkey::{hotkey_text, pretty_hotkey};
-use crate::settings::ThemeMode;
-use crate::theme::Theme;
+use rostod_core::settings::ThemeMode;
+use rostod_windows::hotkey::{hotkey_text, pretty_hotkey};
+use rostod_windows::theme::Theme;
 
 const ACCENTS: [(&str, u8, u8, u8); 8] = [
     ("0078D4", 0x00, 0x78, 0xD4),
