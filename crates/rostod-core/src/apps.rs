@@ -240,7 +240,7 @@ fn is_noise(name: &str) -> bool {
 fn uwp_apps() -> Vec<AppEntry> {
     let script = r#"$OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { if ($_.AppID -like '*!*') { "$($_.Name)|$($_.AppID)" } }"#;
 
-    let output = Command::new(crate::sys::system32("powershell.exe"))
+    let output = Command::new(crate::sys::powershell())
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .creation_flags(CREATE_NO_WINDOW)
         .output();

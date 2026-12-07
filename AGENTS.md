@@ -9,6 +9,11 @@ Release tags are the same number with a `v` in front (`v0.1.0`).
 `main` is the integration branch. `release` is the branch that builds a release;
 create it if it doesn't exist yet.
 
+## Commits
+
+No AI attribution: no `Co-Authored-By` trailer, no "Generated with" line, no
+mention of the assistant in the message.
+
 ## "Release to GitHub"
 
 When the user says **"release to GitHub"**, do all of this, in order. No review
