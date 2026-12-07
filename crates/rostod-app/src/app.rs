@@ -150,6 +150,8 @@ pub struct RostodApp {
     sync_rx: Receiver<Result<Vec<sync::PinEntry>, String>>,
     /// A Start layout waiting for the packaged-app list so its UWP pins match.
     pending_sync: Option<Vec<sync::PinEntry>>,
+    /// An import is in flight, so the empty Pinned block can say so.
+    importing: bool,
     sync_status: Option<String>,
     theme: Theme,
     last_theme_check: Instant,
@@ -278,6 +280,7 @@ impl RostodApp {
             sync_tx,
             sync_rx,
             pending_sync: None,
+            importing: false,
             sync_status: None,
             theme,
             last_theme_check: Instant::now(),
@@ -532,6 +535,14 @@ impl RostodApp {
             // The list is complete now, so cached icons nothing names are waste.
             icons::prune(&self.apps);
             self.refresh_uninstallable();
+
+            // A profile that has never had pins takes this machine's Start pins,
+            // once: the marker keeps an emptied list meaning "I emptied it".
+            // Packaged pins can only match now, so the import waits for this.
+            if self.settings.pins.is_empty() && !self.settings.pins_imported {
+                let ctx = self.egui_ctx.clone();
+                self.start_sync(&ctx);
+            }
         }
     }
 
@@ -885,6 +896,14 @@ impl RostodApp {
                         &mut actions,
                     );
                     if plan.pinned_rows > 0 {
+                        ui.add_space(PIN_GUTTER);
+                    } else if self.importing {
+                        // The block is empty until the import lands; say why.
+                        ui.label(
+                            RichText::new("Importing your pins from the Start menu…")
+                                .size(11.0)
+                                .color(theme.dim),
+                        );
                         ui.add_space(PIN_GUTTER);
                     }
 
@@ -2090,7 +2109,10 @@ impl RostodApp {
         while let Ok(result) = self.sync_rx.try_recv() {
             match result {
                 Ok(entries) => self.pending_sync = Some(entries),
-                Err(reason) => self.sync_status = Some(reason),
+                Err(reason) => {
+                    self.importing = false;
+                    self.sync_status = Some(reason);
+                }
             }
         }
 
@@ -2105,6 +2127,11 @@ impl RostodApp {
         let entries = self.pending_sync.take().unwrap_or_default();
         let keys = sync::match_entries(&entries, &self.apps);
         self.settings.pins = keys.iter().cloned().map(Pin::App).collect();
+        // Only a real import counts as one, so a failed match retries next start.
+        if !keys.is_empty() {
+            self.settings.pins_imported = true;
+        }
+        self.importing = false;
         settings::save(&self.settings);
         self.sync_status = Some(format!(
             "Imported {} of {} pinned apps from the Start menu.",
@@ -2117,6 +2144,7 @@ impl RostodApp {
     fn start_sync(&mut self, ctx: &egui::Context) {
         let tx = self.sync_tx.clone();
         let ctx = ctx.clone();
+        self.importing = true;
         self.sync_status = Some("Reading the Start menu…".to_string());
         std::thread::spawn(move || {
             let _ = tx.send(sync::export_layout());

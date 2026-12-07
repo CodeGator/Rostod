@@ -215,6 +215,10 @@ pub struct Settings {
     /// Pinned entries in grid order. Empty until the user pins something;
     /// nothing is seeded, since a pin names a shortcut on this machine only.
     pub pins: Vec<Pin>,
+    /// Whether this profile has ever had pins, so an empty list means the user
+    /// emptied it rather than never had one. Set by an import, and by loading a
+    /// profile that already holds pins.
+    pub pins_imported: bool,
     /// Extra tabs after Start, in strip order.
     pub tabs: Vec<Tab>,
 }
@@ -231,6 +235,7 @@ impl Default for Settings {
             accent: None,
             hotkey: DEFAULT_HOTKEY.to_string(),
             pins: Vec::new(),
+            pins_imported: false,
             tabs: Vec::new(),
         }
     }
@@ -283,6 +288,7 @@ impl Settings {
             return false;
         }
         self.pins.push(Pin::App(key.to_string()));
+        self.pins_imported = true;
         true
     }
 
@@ -440,7 +446,10 @@ fn note(event: &str, text: &str) {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |age| age.as_secs());
-    let mut entry = format!("{stamp} pid={} {event}\n", std::process::id());
+    let exe = std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    let mut entry = format!("{stamp} pid={} exe={exe} {event}\n", std::process::id());
     for line in text.lines() {
         entry.push_str("    ");
         entry.push_str(line);
@@ -519,6 +528,8 @@ fn parse(text: &str) -> Settings {
             if !value.is_empty() {
                 settings.hotkey = value.to_string();
             }
+        } else if let Some(value) = line.strip_prefix("pins_imported=") {
+            settings.pins_imported = value == "1" || value.eq_ignore_ascii_case("true");
         } else if let Some(value) = line.strip_prefix("pin=") {
             if !value.is_empty() {
                 settings.pins.push(Pin::App(value.to_string()));
@@ -551,6 +562,10 @@ fn parse(text: &str) -> Settings {
         }
     }
 
+    // A list that already holds pins has been imported or never needed to be.
+    if !settings.pins.is_empty() {
+        settings.pins_imported = true;
+    }
     settings
 }
 
@@ -569,6 +584,10 @@ fn render(settings: &Settings) -> String {
         settings.accent.as_deref().unwrap_or("system")
     ));
     out.push_str(&format!("hotkey={}\n", settings.hotkey));
+    out.push_str(&format!(
+        "pins_imported={}\n",
+        if settings.pins_imported { 1 } else { 0 }
+    ));
     for tab in &settings.tabs {
         out.push_str(&format!(
             "tab={}\t{}\n",
@@ -624,11 +643,21 @@ mod tests {
         let mut settings = parse("view=category\n");
 
         assert!(settings.pins.is_empty());
+        assert!(!settings.pins_imported);
         // Unpinning the last pin is not undone by a later start either.
         settings.pin_app("a");
         settings.unpin("a");
         let restored = parse(&render(&settings));
         assert!(restored.pins.is_empty());
+        assert!(restored.pins_imported);
+    }
+
+    #[test]
+    fn a_profile_that_already_has_pins_counts_as_imported() {
+        let settings = parse("pin=C:\\Start Menu\\A.lnk\n");
+
+        assert!(settings.pins_imported);
+        assert!(parse(&render(&settings)).pins_imported);
     }
 
     #[test]
