@@ -269,22 +269,6 @@ fn uwp_apps() -> Vec<AppEntry> {
         .collect()
 }
 
-/// Launch an app. `explorer.exe` goes through the shell, so shortcuts resolve
-/// their own targets and `shell:AppsFolder` opens Store apps.
-pub fn launch(entry: &AppEntry) -> std::io::Result<()> {
-    let mut command = Command::new(crate::sys::system32("explorer.exe"));
-    match &entry.target {
-        Target::Shortcut(path) => {
-            command.arg(path);
-        }
-        Target::Aumid(aumid) => {
-            command.arg(format!("shell:AppsFolder\\{aumid}"));
-        }
-    }
-    command.creation_flags(CREATE_NO_WINDOW).spawn()?;
-    Ok(())
-}
-
 /// Coarse grouping used by the category view, in display order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Category {

@@ -6,6 +6,9 @@ use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 
+use windows::core::HSTRING;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use winreg::enums::{
     HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
 };
@@ -114,6 +117,39 @@ fn normalize(text: &str) -> String {
 
 fn package_family(aumid: &str) -> &str {
     aumid.split('!').next().unwrap_or(aumid)
+}
+
+/// Open an app through the shell: a shortcut resolves its own target, and an
+/// AUMID opens from `shell:AppsFolder`. Unlike handing the path to a spawned
+/// `explorer.exe`, this reports whether Windows took the request, so a click
+/// that opens nothing can say why rather than close the panel in silence.
+pub fn launch(entry: &AppEntry) -> Result<(), String> {
+    let verb = HSTRING::from("open");
+    let file = HSTRING::from(entry.parsing_name());
+
+    // The return value is a legacy HINSTANCE: above 32 is a success, anything
+    // else is one of the shell's SE_ERR_* codes.
+    let result = unsafe { ShellExecuteW(None, &verb, &file, None, None, SW_SHOWNORMAL) };
+    let code = result.0 as isize;
+    if code > 32 {
+        return Ok(());
+    }
+    Err(format!(
+        "Windows could not open {}: {} ({code}).",
+        entry.name,
+        shell_error(code)
+    ))
+}
+
+fn shell_error(code: isize) -> &'static str {
+    match code {
+        0 => "out of memory",
+        2 | 3 => "its files are missing",
+        5 => "access was refused",
+        31 => "nothing is registered to open it",
+        32 => "a required DLL is missing",
+        _ => "the shell refused",
+    }
 }
 
 /// Open the Start Menu folder holding the shortcut, with it selected.

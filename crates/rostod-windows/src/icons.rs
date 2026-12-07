@@ -5,22 +5,27 @@
 //! first run is spread over a few worker threads.
 
 use std::collections::HashSet;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
-use windows::core::HSTRING;
+use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
     DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    STGM_READ,
+};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, ShellLink,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 
-use rostod_core::apps::AppEntry;
+use rostod_core::apps::{AppEntry, Target};
 
 /// Rendered at 64 px so the icon stays sharp when Windows scales the UI.
 const ICON_PX: u32 = 64;
@@ -90,7 +95,7 @@ pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let stamp = entry.stamp();
+    let stamp = icon_stamp(entry);
     let path = cache_file(&entry.key);
 
     if let Some(path) = path.as_ref() {
@@ -108,7 +113,7 @@ pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), String> {
 
 /// Cache first, shell second.
 fn obtain(entry: &AppEntry) -> Result<ColorImage, String> {
-    let stamp = entry.stamp();
+    let stamp = icon_stamp(entry);
     let path = cache_file(&entry.key);
 
     if let Some(path) = path.as_ref() {
@@ -124,6 +129,51 @@ fn obtain(entry: &AppEntry) -> Result<ColorImage, String> {
     Ok(image)
 }
 
+/// What a cached icon is valid for: the shortcut's own timestamp, plus the
+/// file it points at. A reinstall or an app update can leave the `.lnk`
+/// untouched while changing the icon it resolves to, and a cache that only
+/// watched the shortcut would serve the old picture for good.
+fn icon_stamp(entry: &AppEntry) -> u64 {
+    let stamp = entry.stamp();
+    let Target::Shortcut(path) = &entry.target else {
+        return stamp;
+    };
+    let Some(target) = shortcut_target(path) else {
+        return stamp;
+    };
+    let modified = std::fs::metadata(&target)
+        .and_then(|data| data.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_secs());
+    stamp.wrapping_mul(0x0000_0100_0000_01b3).rotate_left(17)
+        ^ modified
+        ^ cache_hash(&target.to_string_lossy())
+}
+
+/// The file a `.lnk` points at, or `None` when it cannot be read: a `.url`
+/// shortcut, a target that has been uninstalled since, or a shell refusal.
+fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        file.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
+
+        let mut buffer = [0u16; 260];
+        link.GetPath(&mut buffer, std::ptr::null_mut(), 0).ok()?;
+        let length = buffer.iter().position(|&unit| unit == 0)?;
+        if length == 0 {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(&buffer[..length])))
+    }
+}
+
 /// The name a cached icon gets, derived from the app key.
 fn cache_hash(key: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -137,6 +187,15 @@ fn cache_hash(key: &str) -> u64 {
 fn cache_file(key: &str) -> Option<PathBuf> {
     let dir = crate::paths::local_dir()?.join("icons");
     Some(dir.join(format!("{:016x}.rst", cache_hash(key))))
+}
+
+/// Throw every cached icon away, so the next load redraws each one from the
+/// shell. The panel calls this when the user asks it to rescan, which is the
+/// way out of a picture the shell handed back from its own stale cache.
+pub fn clear() {
+    if let Some(dir) = crate::paths::local_dir().map(|dir| dir.join("icons")) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Drop cached icons no listed app can use any more, then the oldest ones past
@@ -355,6 +414,19 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_app_is_stamped_by_its_own_key_alone() {
+        let entry = AppEntry {
+            name: "Calculator".to_string(),
+            name_lower: "calculator".to_string(),
+            key: "apps:Calc!App".to_string(),
+            folder: None,
+            target: Target::Aumid("Calc!App".to_string()),
+        };
+
+        assert_eq!(icon_stamp(&entry), entry.stamp());
+    }
 
     #[test]
     fn a_sweep_keeps_the_icons_of_listed_apps() {

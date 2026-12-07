@@ -29,7 +29,7 @@ the apps for one kind of work can sit together without cluttering Start.
   appear in more than one tab, and tabs can be filled from the right-click menu, an in-panel picker
   or by dragging from Start.
 - **Act on any app** from its context menu: run as administrator, open its file location, open app
-  settings, uninstall it, or add it to a tab.
+  settings, uninstall it, take it out of Rostod (restorable from Preferences), or add it to a tab.
 - **Make it yours** with Windows light/dark mode, an accent override, a configurable summon
   shortcut, start-at-login and a choice of monitor and edge.
 - **Stay current**: the app list refreshes as shortcuts change, Windows pins are imported once, and

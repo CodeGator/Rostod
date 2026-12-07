@@ -193,6 +193,14 @@ pub enum Pin {
     Folder { name: String, apps: Vec<String> },
 }
 
+/// An app the user took out of Rostod. The name is kept so the list can still
+/// name it after its shortcut is gone.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct HiddenApp {
+    pub key: String,
+    pub name: String,
+}
+
 /// A named page of apps, shown beside Start in its own tab.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Tab {
@@ -229,6 +237,8 @@ pub struct Settings {
     pub pins_imported: bool,
     /// Extra tabs after Start, in strip order.
     pub tabs: Vec<Tab>,
+    /// Apps taken out of the panel, so a rescan does not bring them back.
+    pub hidden: Vec<HiddenApp>,
 }
 
 impl Default for Settings {
@@ -247,6 +257,7 @@ impl Default for Settings {
             pins: Vec::new(),
             pins_imported: false,
             tabs: Vec::new(),
+            hidden: Vec::new(),
         }
     }
 }
@@ -262,6 +273,35 @@ impl Settings {
         }
         tab.apps.push(key.to_string());
         true
+    }
+
+    /// Take an app out of Rostod: out of the list, the pins and every tab, so
+    /// removing one cannot leave a stale tile behind.
+    pub fn hide_app(&mut self, key: &str, name: &str) -> bool {
+        if self.is_hidden(key) {
+            return false;
+        }
+        self.hidden.push(HiddenApp {
+            key: key.to_string(),
+            name: name.to_string(),
+        });
+        self.unpin(key);
+        for tab in &mut self.tabs {
+            tab.apps.retain(|member| member != key);
+        }
+        true
+    }
+
+    /// Whether the user took this app out of the panel.
+    pub fn is_hidden(&self, key: &str) -> bool {
+        self.hidden.iter().any(|app| app.key == key)
+    }
+
+    /// Put a hidden app back into the list. Returns whether it was hidden.
+    pub fn show_app(&mut self, key: &str) -> bool {
+        let before = self.hidden.len();
+        self.hidden.retain(|app| app.key != key);
+        self.hidden.len() != before
     }
 
     /// Take an app out of a tab.
@@ -573,6 +613,14 @@ fn parse(text: &str) -> Settings {
                         .collect(),
                 });
             }
+        } else if let Some(value) = line.strip_prefix("hidden=") {
+            let (key, name) = value.split_once('\t').unwrap_or((value, value));
+            if !key.is_empty() {
+                settings.hidden.push(HiddenApp {
+                    key: key.to_string(),
+                    name: name.to_string(),
+                });
+            }
         } else if let Some(value) = line.strip_prefix("folder=") {
             let mut parts = value.split('\t');
             let name = parts.next().unwrap_or("Folder");
@@ -624,6 +672,13 @@ fn render(settings: &Settings) -> String {
             "tab={}\t{}\n",
             clean_tab_name(&tab.name),
             tab.apps.join("\t")
+        ));
+    }
+    for gone in &settings.hidden {
+        out.push_str(&format!(
+            "hidden={}\t{}\n",
+            gone.key,
+            clean_tab_name(&gone.name)
         ));
     }
     for pin in &settings.pins {
@@ -689,6 +744,49 @@ mod tests {
 
         assert!(settings.pins_imported);
         assert!(parse(&render(&settings)).pins_imported);
+    }
+
+    #[test]
+    fn removing_an_app_hides_it_and_takes_it_out_of_pins_and_tabs() {
+        let mut settings = settings_with(&["code", "git"]);
+        settings.tabs.push(Tab {
+            name: "Dev".to_string(),
+            apps: vec!["code".to_string(), "git".to_string()],
+        });
+
+        assert!(settings.hide_app("code", "Code"));
+        assert!(settings.is_hidden("code"));
+        assert!(!settings.is_pinned("code"));
+        assert_eq!(settings.tabs[0].apps, vec!["git".to_string()]);
+
+        // Hiding the same app twice changes nothing, and the list survives a
+        // save and load, so a rescan cannot bring the app back.
+        assert!(!settings.hide_app("code", "Code"));
+        assert_eq!(parse(&render(&settings)).hidden, settings.hidden);
+    }
+
+    #[test]
+    fn a_hidden_app_can_be_put_back() {
+        let mut settings = Settings::default();
+        settings.hide_app(r"C:\Start Menu\Gone.lnk", "Gone");
+
+        assert!(settings.show_app(r"C:\Start Menu\Gone.lnk"));
+        assert!(settings.hidden.is_empty());
+        assert!(parse(&render(&settings)).hidden.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_name_cannot_write_other_lines() {
+        let mut settings = Settings::default();
+        settings.hidden.push(HiddenApp {
+            key: "k".to_string(),
+            name: "Bad\npin=evil".to_string(),
+        });
+
+        let restored = parse(&render(&settings));
+
+        assert_eq!(restored.hidden.len(), 1);
+        assert!(restored.pins.is_empty());
     }
 
     #[test]

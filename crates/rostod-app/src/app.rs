@@ -77,6 +77,10 @@ const ALL_FLOOR_H: f32 = 120.0;
 
 type IconMessage = (String, egui::TextureHandle);
 
+/// A finished rescan: Start Menu shortcuts, and the Store app list when the
+/// rescan asked the shell for one.
+type Rescan = (Vec<AppEntry>, Option<Vec<AppEntry>>);
+
 /// Pinned tiles sit closer together than list rows, as in Start.
 fn pinned_tile_width(content_width: f32) -> f32 {
     let columns = PIN_COLS as f32;
@@ -114,6 +118,8 @@ pub struct RostodApp {
     /// Key of the app a click or Enter asked to open. Resolved by key when it
     /// runs, so a background rescan cannot put another app under that slot.
     pending_launch: Option<String>,
+    /// Why the last click opened nothing, said in the panel.
+    launch_note: Option<String>,
     show_requested: Arc<AtomicBool>,
     hide_requested: Arc<AtomicBool>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
@@ -160,8 +166,10 @@ pub struct RostodApp {
     store_rx: Option<Receiver<Vec<AppEntry>>>,
     /// Store apps, kept so a shortcut rescan can be merged with them.
     uwp: Vec<AppEntry>,
-    /// A shortcut rescan running in the background, if one is.
-    rescan_rx: Option<Receiver<Vec<AppEntry>>>,
+    /// A shortcut or Store-app rescan running in the background, if one is.
+    /// The Store list rides along only when the user asked for a full rescan;
+    /// otherwise it is `None` and the last one is reused.
+    rescan_rx: Option<Receiver<Rescan>>,
     /// Fingerprint of the Start Menu trees when they were last read.
     roots_fingerprint: u64,
     last_watch: Instant,
@@ -246,6 +254,11 @@ impl RostodApp {
 
         let (icon_tx, icon_rx) = mpsc::channel();
         let (sync_tx, sync_rx) = mpsc::channel();
+        // An app the user removed from Rostod stays removed across restarts.
+        let apps: Vec<AppEntry> = apps
+            .into_iter()
+            .filter(|app| !settings.is_hidden(&app.key))
+            .collect();
         icons::spawn_loader(cc.egui_ctx.clone(), apps.clone(), icon_tx.clone());
         let hide_requested = Arc::new(AtomicBool::new(false));
         single::watch_activation_requests(
@@ -262,6 +275,7 @@ impl RostodApp {
             focus_search: true,
             search_focused: true,
             pending_launch: None,
+            launch_note: None,
             show_requested,
             hide_requested,
             _hotkey_manager: manager,
@@ -418,6 +432,15 @@ impl RostodApp {
             AppCommand::AppSettings => {
                 let _ = context::app_settings();
             }
+            AppCommand::RemoveFromStart => {
+                let app = self.apps[index].clone();
+                if self.settings.hide_app(&app.key, &app.name) {
+                    settings::save(&self.settings);
+                }
+                self.apps.retain(|other| other.key != app.key);
+                self.icons.remove(&app.key);
+                self.selected = self.selected.min(self.apps.len().saturating_sub(1));
+            }
             AppCommand::Uninstall => {
                 let _ = context::uninstall(&self.apps[index], &self.uninstallers);
             }
@@ -462,6 +485,7 @@ impl RostodApp {
     fn hide(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.query.clear();
+        self.launch_note = None;
         self.selected = 0;
         self.letter_panel = false;
         self.drag_pin = None;
@@ -483,6 +507,7 @@ impl RostodApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.query.clear();
+            self.launch_note = None;
             self.selected = 0;
             self.letter_panel = false;
             self.drag_pin = None;
@@ -561,6 +586,7 @@ impl RostodApp {
             icons::spawn_loader(self.egui_ctx.clone(), list.clone(), self.icon_tx.clone());
             self.uwp = list.clone();
             self.apps = apps::merge(std::mem::take(&mut self.apps), list);
+            self.prune_hidden();
             // The list is complete now, so cached icons nothing names are waste.
             icons::prune(&self.apps);
             self.refresh_uninstallable();
@@ -589,9 +615,38 @@ impl RostodApp {
         self.roots_fingerprint = fingerprint;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(apps::build_index());
+            let _ = tx.send((apps::build_index(), None));
         });
         self.rescan_rx = Some(rx);
+    }
+
+    /// Re-read this machine's app list — Start Menu shortcuts and Store apps
+    /// both — and, when asked, redraw every icon from the shell.
+    fn rescan_now(&mut self, redraw_icons: bool) {
+        if self.rescan_rx.is_some() {
+            return;
+        }
+        if redraw_icons {
+            icons::clear();
+            self.icons.clear();
+        }
+        self.roots_fingerprint = apps::shortcut_roots_fingerprint();
+        self.last_watch = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((apps::build_index(), Some(apps::store_apps())));
+        });
+        self.rescan_rx = Some(rx);
+    }
+
+    /// Leave out the apps the user took out of Rostod.
+    fn prune_hidden(&mut self) {
+        if self.settings.hidden.is_empty() {
+            return;
+        }
+        let hidden = &self.settings.hidden;
+        self.apps
+            .retain(|app| !hidden.iter().any(|gone| gone.key == app.key));
     }
 
     fn pump_rescan(&mut self) {
@@ -606,10 +661,15 @@ impl RostodApp {
                 None
             }
         };
-        let Some(shortcuts) = received else {
+        let Some((shortcuts, store)) = received else {
             return;
         };
         self.rescan_rx = None;
+        // A full rescan brings its own Store list; a Start Menu change reuses
+        // the one read at launch.
+        if let Some(store) = store {
+            self.uwp = store;
+        }
         let fresh = apps::merge(shortcuts, self.uwp.clone());
         // Only the icons that arrived with the new apps need loading.
         let missing: Vec<AppEntry> = fresh
@@ -619,6 +679,7 @@ impl RostodApp {
             .collect();
         icons::spawn_loader(self.egui_ctx.clone(), missing, self.icon_tx.clone());
         self.apps = fresh;
+        self.prune_hidden();
         // Only a complete list may sweep; store apps have no shortcuts.
         if self.store_rx.is_none() {
             icons::prune(&self.apps);
@@ -1286,6 +1347,31 @@ impl RostodApp {
         self.draw_folder_overlay(ctx);
         self.draw_preferences(ctx);
         self.draw_about(ctx);
+        self.draw_launch_note(ctx);
+    }
+
+    /// A launch Windows refused, shown at the foot of the panel while it stays
+    /// open. Silence was the complaint: a click that opens nothing now says so.
+    fn draw_launch_note(&mut self, ctx: &egui::Context) {
+        let Some(note) = self.launch_note.clone() else {
+            return;
+        };
+        let theme = self.theme;
+        let screen = ctx.screen_rect();
+
+        egui::Area::new(Id::new("rostod_launch_note"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(screen.center().x, screen.bottom() - 52.0))
+            .pivot(Align2::CENTER_BOTTOM)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(theme.popup)
+                    .stroke(Stroke::new(1.0_f32, theme.border))
+                    .show(ui, |ui| {
+                        ui.set_max_width(500.0);
+                        ui.label(RichText::new(note).size(11.5).color(theme.text));
+                    });
+            });
     }
 
     /// About Rostod, opened from the footer.
@@ -2258,6 +2344,8 @@ impl RostodApp {
         let mut start_at_login = self.start_at_login;
         let mut expanded: Option<bool> = None;
         let mut sync_requested = false;
+        let mut rescan_requested = false;
+        let mut restore: Option<String> = None;
         let mut pin_requested = false;
         let mut quit_requested = false;
         let mut close_requested = false;
@@ -2366,6 +2454,66 @@ impl RostodApp {
                                                         .size(11.0)
                                                         .color(theme.dim),
                                                 );
+                                            }
+
+                                            pref_section(ui, &theme, &strong, "Apps", false);
+                                            pref_row(ui, &theme, "Installed apps", |ui| {
+                                                let rescan = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new("Rescan")
+                                                            .size(12.0)
+                                                            .color(theme.text),
+                                                    )
+                                                    .fill(theme.surface)
+                                                    .stroke(Stroke::new(1.0_f32, theme.border))
+                                                    .rounding(Rounding::same(6.0))
+                                                    .min_size(Vec2::new(0.0, 24.0)),
+                                                );
+                                                if rescan.clicked() {
+                                                    rescan_requested = true;
+                                                }
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "Re-reads the apps installed on this PC and redraws their icons, so a newly installed app appears and an updated one stops showing its old icon.",
+                                                )
+                                                .size(10.5)
+                                                .color(theme.dim),
+                                            );
+
+                                            pref_section(ui, &theme, &strong, "Hidden apps", false);
+                                            if self.settings.hidden.is_empty() {
+                                                ui.label(
+                                                    RichText::new(
+                                                        "None. Right-click an app and choose Remove from Rostod to take it out of the panel.",
+                                                    )
+                                                    .size(10.5)
+                                                    .color(theme.dim),
+                                                );
+                                            } else {
+                                                for gone in &self.settings.hidden {
+                                                    pref_row(ui, &theme, &gone.name, |ui| {
+                                                        let show = ui.add(
+                                                            egui::Button::new(
+                                                                RichText::new("Restore")
+                                                                    .size(12.0)
+                                                                    .color(theme.text),
+                                                            )
+                                                            .fill(theme.surface)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                theme.border,
+                                                            ))
+                                                            .rounding(Rounding::same(6.0))
+                                                            .min_size(Vec2::new(0.0, 22.0)),
+                                                        );
+                                                        if show.clicked() {
+                                                            restore = Some(gone.key.clone());
+                                                        }
+                                                    });
+                                                    ui.add_space(2.0);
+                                                }
                                             }
 
                                             pref_section(ui, &theme, &strong, "Placement", false);
@@ -2531,7 +2679,19 @@ impl RostodApp {
             return;
         }
         if sync_requested {
+            // Syncing means catching up with Windows, and after an OS reload
+            // that includes the apps themselves: the shortcuts and the Store
+            // list have both moved on since the panel was opened.
+            self.rescan_now(false);
             self.start_sync(ctx);
+        }
+        if rescan_requested {
+            self.rescan_now(true);
+        }
+        if let Some(key) = restore {
+            self.settings.show_app(&key);
+            settings::save(&self.settings);
+            self.rescan_now(false);
         }
         if pin_requested {
             self.request_pin();
@@ -2709,10 +2869,18 @@ impl eframe::App for RostodApp {
         if let Some(key) = self.pending_launch.take() {
             // The list may have been rebuilt since the click, so look the app up
             // by its stable key rather than trusting the old position.
-            if let Some(index) = self.apps.iter().position(|app| app.key == key) {
-                let _ = apps::launch(&self.apps[index]);
+            match self.apps.iter().position(|app| app.key == key) {
+                // A click that Windows refuses keeps the panel open and says
+                // why, instead of closing on nothing.
+                Some(index) => match context::launch(&self.apps[index]) {
+                    Ok(()) => {
+                        self.launch_note = None;
+                        self.hide(ctx);
+                    }
+                    Err(reason) => self.launch_note = Some(reason),
+                },
+                None => self.hide(ctx),
             }
-            self.hide(ctx);
         }
 
         // Keeps the theme in sync with Windows while the menu is open.

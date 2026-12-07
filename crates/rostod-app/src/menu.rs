@@ -15,6 +15,8 @@ pub(crate) enum AppCommand {
     OpenLocation,
     RunAsAdmin,
     AppSettings,
+    /// Take the app out of Rostod's list; its shortcut stays on this PC.
+    RemoveFromStart,
     Uninstall,
 }
 
@@ -70,6 +72,11 @@ pub(crate) fn app_menu(
     }
     if can_remove && ui.button("Uninstall").clicked() {
         chosen = Some(AppCommand::Uninstall);
+    }
+    // Always offered: an app whose shortcut outlived its files has no
+    // uninstaller left, and this is the only way to get its tile out.
+    if ui.button("Remove from Rostod").clicked() {
+        chosen = Some(AppCommand::RemoveFromStart);
     }
     if chosen.is_some() {
         ui.close_menu();
