@@ -96,9 +96,10 @@ impl ThemeMode {
 /// The shortcut that summons Rostod, in settings form.
 pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
 
-/// The panel's size in logical points before it has ever been resized.
-pub const DEFAULT_WIDTH: f32 = 760.0;
-pub const DEFAULT_HEIGHT: f32 = 600.0;
+/// The panel's size in logical points before it has ever been resized: the
+/// redesigned Windows 11 Start menu's size, which Rostod stands in for.
+pub const DEFAULT_WIDTH: f32 = 858.0;
+pub const DEFAULT_HEIGHT: f32 = 890.0;
 
 /// Where the panel sits on its monitor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
