@@ -4,6 +4,7 @@
 //! `%LOCALAPPDATA%\Rostod\icons` and reused until its shortcut changes. The
 //! first run is spread over a few worker threads.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
@@ -26,6 +27,9 @@ const ICON_PX: u32 = 64;
 /// Parallel extractors for a cold cache; a warm one does not care.
 const WORKERS: usize = 4;
 const CACHE_MAGIC: &[u8; 4] = b"RST1";
+/// A ceiling for the icon cache, about 24 MB of 64 px RGBA. The sweep keeps
+/// the newest files.
+const MAX_CACHE_FILES: usize = 1_500;
 
 /// Load icons for `entries` and upload each as a texture. Results arrive on
 /// `tx` as `(key, texture)`, cache hits first since they need no shell work.
@@ -120,19 +124,84 @@ fn obtain(entry: &AppEntry) -> Result<ColorImage, String> {
     Ok(image)
 }
 
-fn cache_file(key: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
+/// The name a cached icon gets, derived from the app key.
+fn cache_hash(key: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in key.as_bytes() {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    Some(
-        PathBuf::from(base)
-            .join("Rostod")
-            .join("icons")
-            .join(format!("{hash:016x}.rst")),
-    )
+    hash
+}
+
+fn cache_file(key: &str) -> Option<PathBuf> {
+    let dir = crate::paths::local_dir()?.join("icons");
+    Some(dir.join(format!("{:016x}.rst", cache_hash(key))))
+}
+
+/// Drop cached icons no listed app can use any more, then the oldest ones past
+/// the ceiling. Call it once the app list is complete, or store apps would look
+/// like orphans.
+pub fn prune(entries: &[AppEntry]) {
+    let keep = entries
+        .iter()
+        .map(|entry| cache_hash(&entry.key))
+        .collect::<HashSet<_>>();
+    prune_cache(&keep);
+}
+
+fn prune_cache(keep: &HashSet<u64>) {
+    let Some(dir) = crate::paths::local_dir().map(|dir| dir.join("icons")) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+
+    let files = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| {
+            let path = entry.path();
+            let modified = entry
+                .metadata()
+                .and_then(|data| data.modified())
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |age| age.as_secs());
+            (path, modified)
+        })
+        .collect();
+
+    for path in surplus(files, keep) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Which cache files to remove: those naming no listed app, half-written temp
+/// files, then the oldest icons once the cache is over its ceiling.
+fn surplus(mut files: Vec<(PathBuf, u64)>, keep: &HashSet<u64>) -> Vec<PathBuf> {
+    files.sort_by_key(|(_, modified)| *modified);
+
+    let mut used = Vec::new();
+    let mut doomed = Vec::new();
+    for (path, modified) in files {
+        let hash = path
+            .extension()
+            .filter(|ext| ext.eq_ignore_ascii_case("rst"))
+            .and_then(|_| path.file_stem())
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| u64::from_str_radix(stem, 16).ok());
+        match hash {
+            Some(hash) if keep.contains(&hash) => used.push((path, modified)),
+            _ => doomed.push(path),
+        }
+    }
+
+    // `used` is in age order, so the oldest go first.
+    let excess = used.len().saturating_sub(MAX_CACHE_FILES);
+    doomed.extend(used.into_iter().take(excess).map(|(path, _)| path));
+    doomed
 }
 
 fn read_cached(path: &Path, stamp: u64) -> Option<ColorImage> {
@@ -281,4 +350,41 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
     } else {
         ColorImage::from_rgba_premultiplied(size, &pixels)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_keeps_the_icons_of_listed_apps() {
+        let keep: HashSet<u64> = [cache_hash("apps:Calc")].into_iter().collect();
+        let used = PathBuf::from(format!("{:016x}.rst", cache_hash("apps:Calc")));
+        let orphan = PathBuf::from(format!("{:016x}.rst", cache_hash(r"C:\Gone.lnk")));
+        let half_written = used.with_extension("tmp");
+
+        let doomed = surplus(
+            vec![(used, 10), (orphan.clone(), 20), (half_written.clone(), 30)],
+            &keep,
+        );
+        assert_eq!(doomed, vec![orphan, half_written]);
+    }
+
+    #[test]
+    fn the_oldest_icons_go_once_the_cache_is_full() {
+        let total = MAX_CACHE_FILES + 2;
+        let files = (0..total)
+            .map(|age| (PathBuf::from(format!("{age:016x}.rst")), age as u64))
+            .collect();
+        let keep: HashSet<u64> = (0..total as u64).collect();
+
+        let doomed = surplus(files, &keep);
+        assert_eq!(
+            doomed,
+            vec![
+                PathBuf::from("0000000000000000.rst"),
+                PathBuf::from("0000000000000001.rst")
+            ]
+        );
+    }
 }

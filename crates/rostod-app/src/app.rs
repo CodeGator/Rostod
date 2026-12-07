@@ -42,7 +42,9 @@ use rostod_windows::tray;
 pub const WIN_W: f32 = 760.0;
 pub const WIN_H: f32 = 600.0;
 
-const DEFAULT_PINS: usize = 8;
+/// Room the All section keeps when the Pinned block is expanded, so pins can
+/// take the rest of the window without hiding the list altogether.
+const ALL_FLOOR_H: f32 = 120.0;
 
 type IconMessage = (String, egui::TextureHandle);
 
@@ -144,8 +146,8 @@ pub struct RostodApp {
     egui_ctx: egui::Context,
     icon_tx: Sender<IconMessage>,
     icon_rx: Receiver<IconMessage>,
-    sync_tx: Sender<Option<Vec<sync::PinEntry>>>,
-    sync_rx: Receiver<Option<Vec<sync::PinEntry>>>,
+    sync_tx: Sender<Result<Vec<sync::PinEntry>, String>>,
+    sync_rx: Receiver<Result<Vec<sync::PinEntry>, String>>,
     /// A Start layout waiting for the packaged-app list so its UWP pins match.
     pending_sync: Option<Vec<sync::PinEntry>>,
     sync_status: Option<String>,
@@ -180,18 +182,11 @@ impl RostodApp {
 
         // Settings first: the saved summon shortcut is registered below.
         //
-        // First run: start with a few pins so the section is discoverable, the
-        // way Windows ships default tiles.
-        let settings = match settings::load() {
-            Some(saved) => saved,
-            None => {
-                let mut fresh = Settings::default();
-                for app in apps.iter().take(DEFAULT_PINS) {
-                    fresh.pin_app(&app.key);
-                }
-                fresh
-            }
-        };
+        // Nothing is seeded into the pins: a pin names a shortcut that exists on
+        // this machine only, so any invented list would be wrong on the next
+        // one. A fresh profile opens with an empty Pinned block and fills it by
+        // pinning, or all at once from the preferences with "Sync from Start".
+        let settings = settings::load().unwrap_or_default();
 
         let (manager, hotkey, hotkey_ok) = register_hotkey(&settings.hotkey);
 
@@ -534,6 +529,8 @@ impl RostodApp {
             icons::spawn_loader(self.egui_ctx.clone(), list.clone(), self.icon_tx.clone());
             self.uwp = list.clone();
             self.apps = apps::merge(std::mem::take(&mut self.apps), list);
+            // The list is complete now, so cached icons nothing names are waste.
+            icons::prune(&self.apps);
             self.refresh_uninstallable();
         }
     }
@@ -582,6 +579,10 @@ impl RostodApp {
             .collect();
         icons::spawn_loader(self.egui_ctx.clone(), missing, self.icon_tx.clone());
         self.apps = fresh;
+        // Only a complete list may sweep; store apps have no shortcuts.
+        if self.store_rx.is_none() {
+            icons::prune(&self.apps);
+        }
         self.refresh_uninstallable();
         self.selected = self.selected.min(self.apps.len().saturating_sub(1));
     }
@@ -970,7 +971,7 @@ impl RostodApp {
                                         }
                                         let button = egui::Button::new(
                                             RichText::new(text)
-                                                .font(FontId::new(15.0, strong.clone()))
+                                                .font(FontId::new(13.5, strong.clone()))
                                                 .color(theme.dim),
                                         )
                                         .frame(false)
@@ -1003,6 +1004,9 @@ impl RostodApp {
                                 }
                                 let height = row.height;
                                 let indented = row.indented;
+                                let vertical = row.vertical;
+                                // Start's list separates its rows with a hairline.
+                                let divider = !vertical && row.cols == 1;
 
                                 ui.horizontal(|ui| {
                                     if indented {
@@ -1014,15 +1018,27 @@ impl RostodApp {
                                             Item::App(index) => {
                                                 let index = *index;
                                                 let app = &self.apps[index];
-                                                let response = app_tile(
-                                                    ui,
-                                                    &theme,
-                                                    app,
-                                                    icons[index].as_ref(),
-                                                    width,
-                                                    height,
-                                                    selected,
-                                                );
+                                                let response = if vertical {
+                                                    grid_tile(
+                                                        ui,
+                                                        &theme,
+                                                        app,
+                                                        icons[index].as_ref(),
+                                                        width,
+                                                        height,
+                                                        selected,
+                                                    )
+                                                } else {
+                                                    app_tile(
+                                                        ui,
+                                                        &theme,
+                                                        app,
+                                                        icons[index].as_ref(),
+                                                        width,
+                                                        height,
+                                                        RowVisual { selected, divider },
+                                                    )
+                                                };
 
                                                 if response.hovered() {
                                                     self.selected = position;
@@ -1067,14 +1083,9 @@ impl RostodApp {
                                                     }
                                                 });
                                             }
-                                            Item::Folder {
-                                                name,
-                                                count,
-                                                expanded,
-                                            } => {
+                                            Item::Folder { name, expanded, .. } => {
                                                 let response = folder_tile(
-                                                    ui, &theme, name, *count, *expanded, width,
-                                                    selected,
+                                                    ui, &theme, name, *expanded, width, selected,
                                                 );
                                                 if response.hovered() {
                                                     self.selected = position;
@@ -1710,9 +1721,9 @@ impl RostodApp {
             if pinned_total > PIN_COLS * PIN_ROWS {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let label = if expanded {
-                        "Show less ▲"
+                        "Show fewer ▲"
                     } else {
-                        "Show more ▼"
+                        "Show all ▼"
                     };
                     let button =
                         egui::Button::new(RichText::new(label).size(13.0).color(theme.text))
@@ -1725,10 +1736,11 @@ impl RostodApp {
         });
         ui.add_space(4.0);
 
-        // Expanded pins can outgrow the window; the block itself scrolls then,
-        // while still keeping its place above All.
+        // Expanded pins can outgrow the window; the block then takes everything
+        // above a floor kept for All and scrolls the rest, so "Show all" really
+        // does reveal more rows than the collapsed two.
         let content_height: f32 = grid.iter().map(|row| row.height + PIN_GAP).sum();
-        let limit = (ui.available_height() * 0.55).max(PIN_H);
+        let limit = (ui.available_height() - ALL_FLOOR_H).max(PIN_H);
         let height = content_height.min(limit);
         if height <= 0.0 {
             return;
@@ -1739,7 +1751,7 @@ impl RostodApp {
             .id_salt("rostod_pinned")
             .max_height(height)
             .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(PIN_GAP, PIN_GAP);
                 let width = pinned_tile_width(content_width);
@@ -2077,10 +2089,8 @@ impl RostodApp {
     fn pump_sync(&mut self) {
         while let Ok(result) = self.sync_rx.try_recv() {
             match result {
-                Some(entries) => self.pending_sync = Some(entries),
-                None => {
-                    self.sync_status = Some("Could not read the Windows Start layout.".to_string())
-                }
+                Ok(entries) => self.pending_sync = Some(entries),
+                Err(reason) => self.sync_status = Some(reason),
             }
         }
 
@@ -2089,7 +2099,7 @@ impl RostodApp {
         }
         // Packaged pins need the UWP list, which arrives a moment after launch.
         if self.store_rx.is_some() {
-            self.sync_status = Some("Reading Start…".to_string());
+            self.sync_status = Some("Reading the Start menu…".to_string());
             return;
         }
         let entries = self.pending_sync.take().unwrap_or_default();
@@ -2097,7 +2107,7 @@ impl RostodApp {
         self.settings.pins = keys.iter().cloned().map(Pin::App).collect();
         settings::save(&self.settings);
         self.sync_status = Some(format!(
-            "Synced {} of {} pins from Start.",
+            "Imported {} of {} pinned apps from the Start menu.",
             keys.len(),
             entries.len()
         ));
@@ -2107,7 +2117,7 @@ impl RostodApp {
     fn start_sync(&mut self, ctx: &egui::Context) {
         let tx = self.sync_tx.clone();
         let ctx = ctx.clone();
-        self.sync_status = Some("Reading Start…".to_string());
+        self.sync_status = Some("Reading the Start menu…".to_string());
         std::thread::spawn(move || {
             let _ = tx.send(sync::export_layout());
             ctx.request_repaint();
@@ -2167,7 +2177,6 @@ impl RostodApp {
         let content_w = width - nav_w - 10.0;
         let body_h = (screen.height() * 0.62).clamp(200.0, 420.0);
         let mut page = self.pref_page;
-        let mut view = self.settings.view;
         let mut theme_mode = self.settings.theme;
         let mut accent = self.settings.accent.clone();
         let mut hotkey_choice = self.settings.hotkey.clone();
@@ -2240,29 +2249,7 @@ impl RostodApp {
                                     .auto_shrink([false, true])
                                     .show(ui, |ui| match page {
                                         PrefPage::General => {
-                                            pref_section(ui, &theme, &strong, "Appearance", true);
-                                            pref_row(ui, &theme, "Start view", |ui| {
-                                                egui::ComboBox::from_id_salt("rostod_view")
-                                                    .selected_text(
-                                                        RichText::new(view.label()).size(12.0),
-                                                    )
-                                                    .width(124.0)
-                                                    .show_ui(ui, |ui| {
-                                                        for mode in [
-                                                            ViewMode::Category,
-                                                            ViewMode::NameGrid,
-                                                            ViewMode::NameList,
-                                                        ] {
-                                                            ui.selectable_value(
-                                                                &mut view,
-                                                                mode,
-                                                                mode.label(),
-                                                            );
-                                                        }
-                                                    });
-                                            });
-
-                                            pref_section(ui, &theme, &strong, "Pins", false);
+                                            pref_section(ui, &theme, &strong, "Pins", true);
                                             let mut show_all = self.settings.pins_expanded;
                                             pref_row(ui, &theme, "Show all pins by default", |ui| {
                                                 if ui
@@ -2273,10 +2260,10 @@ impl RostodApp {
                                                 }
                                             });
                                             ui.add_space(6.0);
-                                            pref_row(ui, &theme, "Windows Start list", |ui| {
+                                            pref_row(ui, &theme, "Pinned apps", |ui| {
                                                 let sync = ui.add(
                                                     egui::Button::new(
-                                                        RichText::new("Sync from Start")
+                                                        RichText::new("Import from Start menu")
                                                             .size(12.0)
                                                             .color(theme.text),
                                                     )
@@ -2289,6 +2276,14 @@ impl RostodApp {
                                                     sync_requested = true;
                                                 }
                                             });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "Copies the apps you have pinned to the Windows Start menu into Rostod, replacing the pins here.",
+                                                )
+                                                .size(10.5)
+                                                .color(theme.dim),
+                                            );
                                             if let Some(status) = &self.sync_status {
                                                 ui.add_space(4.0);
                                                 ui.label(
@@ -2465,9 +2460,6 @@ impl RostodApp {
         }
         if pin_requested {
             self.request_pin();
-        }
-        if view != self.settings.view {
-            self.set_view(view);
         }
         if let Some(value) = expanded {
             self.settings.pins_expanded = value;
@@ -2652,6 +2644,14 @@ impl eframe::App for RostodApp {
     }
 }
 
+/// How an app row in the All list is drawn right now.
+#[derive(Clone, Copy, Default)]
+struct RowVisual {
+    selected: bool,
+    /// Start's list puts a hairline under each row; the search grid does not.
+    divider: bool,
+}
+
 fn app_tile(
     ui: &mut egui::Ui,
     theme: &Theme,
@@ -2659,7 +2659,7 @@ fn app_tile(
     icon: Option<&egui::TextureHandle>,
     width: f32,
     height: f32,
-    selected: bool,
+    visual: RowVisual,
 ) -> egui::Response {
     // Draggable so an app can be dropped onto a tab pill.
     let (rect, response) =
@@ -2667,7 +2667,7 @@ fn app_tile(
     let rounding = Rounding::same(6.0);
     let painter = ui.painter();
 
-    if selected {
+    if visual.selected {
         painter.rect_filled(rect, rounding, theme.selection_fill());
         painter.rect_stroke(rect, rounding, theme.selection_stroke());
     } else if response.hovered() {
@@ -2690,6 +2690,61 @@ fn app_tile(
         FontId::proportional(13.5),
         theme.text,
     );
+
+    if visual.divider {
+        painter.hline(
+            egui::Rangef::new(rect.left(), rect.right()),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0_f32, theme.border),
+        );
+    }
+
+    response
+}
+
+/// An app tile in Start's All apps grid: icon and name together in the middle.
+fn grid_tile(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    app: &AppEntry,
+    icon: Option<&egui::TextureHandle>,
+    width: f32,
+    height: f32,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+    let rounding = Rounding::same(6.0);
+    let painter = ui.painter();
+
+    if selected {
+        painter.rect_filled(rect, rounding, theme.selection_fill());
+        painter.rect_stroke(rect, rounding, theme.selection_stroke());
+    } else if response.hovered() {
+        painter.rect_filled(rect, rounding, theme.hover);
+    }
+
+    let icon_size = 32.0;
+    let lines = wrap_label(&app.name, width, 2);
+    let label_height = 15.0 * lines.len() as f32;
+    let gap = 5.0;
+    let top = rect.center().y - (icon_size + gap + label_height) * 0.5;
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.center().x, top + icon_size * 0.5),
+        Vec2::splat(icon_size),
+    );
+    draw_icon(painter, theme, app, icon, icon_rect, icon_size);
+
+    let first = top + icon_size + gap + 7.5;
+    for (index, line) in lines.iter().enumerate() {
+        painter.text(
+            egui::pos2(rect.center().x, first + index as f32 * 15.0),
+            Align2::CENTER_CENTER,
+            line,
+            FontId::proportional(12.0),
+            theme.text,
+        );
+    }
 
     response
 }
@@ -2727,14 +2782,17 @@ fn pinned_tile(
     }
 
     let icon_size = 32.0;
+    let lines = wrap_label(&app.name, width, 2);
+    let label_height = 16.0 * lines.len() as f32;
+    let gap = 6.0;
+    let top = rect.center().y - (icon_size + gap + label_height) * 0.5;
     let icon_rect = Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.top() + 14.0 + icon_size * 0.5),
+        egui::pos2(rect.center().x, top + icon_size * 0.5),
         Vec2::splat(icon_size),
     );
     draw_icon(painter, theme, app, icon, icon_rect, icon_size);
 
-    let lines = wrap_label(&app.name, width, 2);
-    let first = rect.bottom() - 16.0 - (lines.len().saturating_sub(1) as f32) * 16.0;
+    let first = top + icon_size + gap + 8.0;
     for (index, line) in lines.iter().enumerate() {
         painter.text(
             egui::pos2(rect.center().x, first + index as f32 * 16.0),
@@ -2809,8 +2867,8 @@ fn pin_folder_tile(
     let cell = 17.0;
     let gap = 4.0;
     let block = cell * 2.0 + gap;
+    let top = rect.center().y - (block + 6.0 + 16.0) * 0.5;
     let left = rect.center().x - block * 0.5;
-    let top = rect.top() + 10.0;
     for slot in 0..4 {
         let cell_rect = Rect::from_min_size(
             egui::pos2(
@@ -2836,7 +2894,7 @@ fn pin_folder_tile(
 
     let budget = (width / 6.4).max(4.0) as usize;
     painter.text(
-        egui::pos2(rect.center().x, rect.bottom() - 14.0),
+        egui::pos2(rect.center().x, top + block + 6.0 + 8.0),
         Align2::CENTER_CENTER,
         shorten(name, budget),
         FontId::proportional(12.0),
@@ -2846,12 +2904,28 @@ fn pin_folder_tile(
     response
 }
 
-/// A Start Menu folder, collapsed or expanded, with its app count.
+/// A folder glyph in Start's warm yellow; Rostod has no folder icon to load.
+fn draw_folder_icon(painter: &egui::Painter, rect: Rect) {
+    let paper = Color32::from_rgb(0xF2, 0xC2, 0x4E);
+    let edge = Color32::from_rgb(0xCE, 0x9C, 0x24);
+    let tab = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.top() + rect.height() * 0.16),
+        Vec2::new(rect.width() * 0.44, rect.height() * 0.3),
+    );
+    let body = Rect::from_min_max(
+        egui::pos2(rect.left(), rect.top() + rect.height() * 0.3),
+        egui::pos2(rect.right(), rect.bottom() - rect.height() * 0.04),
+    );
+    painter.rect_filled(tab, Rounding::same(2.0), edge);
+    painter.rect_filled(body, Rounding::same(2.5), paper);
+}
+
+/// A Start Menu folder row: its folder icon and name, with a small chevron
+/// saying whether the folder is open.
 fn folder_tile(
     ui: &mut egui::Ui,
     theme: &Theme,
     name: &str,
-    count: usize,
     expanded: bool,
     width: f32,
     selected: bool,
@@ -2871,17 +2945,10 @@ fn folder_tile(
         egui::pos2(rect.left() + 27.0, rect.center().y),
         Vec2::splat(24.0),
     );
-    painter.rect_filled(icon_rect, Rounding::same(5.0), theme.accent_alpha(34));
-    painter.text(
-        icon_rect.center(),
-        Align2::CENTER_CENTER,
-        if expanded { "▼" } else { "▶" },
-        FontId::proportional(9.0),
-        theme.accent_fg(),
-    );
+    draw_folder_icon(painter, icon_rect);
 
     let text_x = icon_rect.right() + 11.0;
-    let budget = ((rect.right() - text_x - 40.0) / 6.9).max(4.0) as usize;
+    let budget = ((rect.right() - text_x - 26.0) / 6.9).max(4.0) as usize;
     painter.text(
         egui::pos2(text_x, rect.center().y),
         Align2::LEFT_CENTER,
@@ -2892,9 +2959,14 @@ fn folder_tile(
     painter.text(
         egui::pos2(rect.right() - 12.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        format!("{count}"),
-        FontId::proportional(11.0),
+        if expanded { "▲" } else { "▼" },
+        FontId::proportional(9.0),
         theme.dim,
+    );
+    painter.hline(
+        egui::Rangef::new(rect.left(), rect.right()),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, theme.border),
     );
 
     response

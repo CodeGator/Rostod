@@ -5,6 +5,7 @@ pub mod hotkey;
 pub mod icon;
 pub mod icons;
 pub mod monitors;
+pub mod paths;
 pub mod single;
 pub mod startup;
 pub mod sync;

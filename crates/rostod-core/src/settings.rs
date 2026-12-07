@@ -1,6 +1,16 @@
 //! Persisted preferences (`%APPDATA%\Rostod\settings`).
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// The app's data folder, as the shell reported it. Set once at startup.
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Point the settings file at the folder Windows says to use. Without this the
+/// file falls back to `%APPDATA%\Rostod`.
+pub fn init(data_dir: PathBuf) {
+    let _ = DATA_DIR.set(data_dir);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ViewMode {
@@ -188,6 +198,7 @@ pub struct Tab {
 
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// The view Start was last showing, so it reopens the same way.
     pub view: ViewMode,
     /// The Pinned section remembers "Show more" like the Start menu does.
     pub pins_expanded: bool,
@@ -201,7 +212,8 @@ pub struct Settings {
     pub accent: Option<String>,
     /// Global summon shortcut, e.g. `ctrl+alt+space`.
     pub hotkey: String,
-    /// Pinned entries in grid order.
+    /// Pinned entries in grid order. Empty until the user pins something;
+    /// nothing is seeded, since a pin names a shortcut on this machine only.
     pub pins: Vec<Pin>,
     /// Extra tabs after Start, in strip order.
     pub tabs: Vec<Tab>,
@@ -210,7 +222,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            view: ViewMode::Category,
+            // Start's All apps opens as a grid of tiles.
+            view: ViewMode::NameGrid,
             pins_expanded: false,
             anchor: Anchor::Center,
             monitor: MonitorChoice::Primary,
@@ -399,14 +412,51 @@ impl Settings {
 }
 
 fn settings_file() -> Option<PathBuf> {
+    if let Some(dir) = DATA_DIR.get() {
+        return Some(dir.join("settings"));
+    }
     let base = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(base).join("Rostod").join("settings"))
 }
 
 /// `None` means there is no saved configuration yet.
 pub fn load() -> Option<Settings> {
-    Some(parse(&std::fs::read_to_string(settings_file()?).ok()?))
+    let path = settings_file()?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    note(&format!("load {}", path.display()), &text);
+    Some(parse(&text))
 }
+
+/// A debug-build trail of settings reads and writes, in `settings.log` beside
+/// the file, so a value that comes back after being deleted can be traced to
+/// the write that restored it.
+#[cfg(debug_assertions)]
+fn note(event: &str, text: &str) {
+    use std::io::Write;
+
+    let Some(path) = settings_file().map(|path| path.with_file_name("settings.log")) else {
+        return;
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |age| age.as_secs());
+    let mut entry = format!("{stamp} pid={} {event}\n", std::process::id());
+    for line in text.lines() {
+        entry.push_str("    ");
+        entry.push_str(line);
+        entry.push('\n');
+    }
+    if let Ok(mut log) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = log.write_all(entry.as_bytes());
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn note(_event: &str, _text: &str) {}
 
 pub fn save(settings: &Settings) {
     let Some(path) = settings_file() else {
@@ -417,10 +467,13 @@ pub fn save(settings: &Settings) {
     }
     // Write beside the file and rename, so a failed or partial write cannot
     // leave the user with no pins and no tabs.
+    let text = render(settings);
     let temp = path.with_extension("tmp");
-    if std::fs::write(&temp, render(settings)).is_ok() {
-        let _ = std::fs::rename(&temp, &path);
+    if std::fs::write(&temp, &text).is_err() {
+        return;
     }
+    let _ = std::fs::rename(&temp, &path);
+    note(&format!("save {}", path.display()), &text);
 }
 
 /// Tab names travel inside one settings line, so control characters become
@@ -567,6 +620,18 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_with_no_pins_stays_empty() {
+        let mut settings = parse("view=category\n");
+
+        assert!(settings.pins.is_empty());
+        // Unpinning the last pin is not undone by a later start either.
+        settings.pin_app("a");
+        settings.unpin("a");
+        let restored = parse(&render(&settings));
+        assert!(restored.pins.is_empty());
+    }
+
+    #[test]
     fn an_app_can_sit_in_several_tabs() {
         let mut settings = Settings::default();
         for name in ["Dev", "Games"] {
@@ -675,6 +740,16 @@ mod tests {
         );
         assert!(settings.is_pinned("b"));
         assert!(!settings.is_pinned("a"));
+    }
+
+    #[test]
+    fn the_last_view_used_survives_a_restart() {
+        let settings = Settings {
+            view: ViewMode::NameList,
+            ..Settings::default()
+        };
+
+        assert_eq!(parse(&render(&settings)).view, ViewMode::NameList);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use windows::core::{Interface, GUID, PCWSTR};
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -39,28 +39,25 @@ pub fn set_process_app_id() {
 pub fn ensure_start_entry() -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|err| format!("Could not find Rostod's own path: {err}"))?;
-    let Some(appdata) = std::env::var_os("APPDATA") else {
-        return Err("APPDATA is not set, so Rostod cannot add a Start entry.".into());
+    let Some(programs) = crate::paths::start_menu_programs() else {
+        return Err("Windows reported no Start menu folder to add an entry to.".into());
     };
-    let appdata = PathBuf::from(appdata);
-
-    let programs = appdata.join(r"Microsoft\Windows\Start Menu\Programs");
     std::fs::create_dir_all(&programs)
         .map_err(|err| format!("Could not open the Start menu folder: {err}"))?;
     let shortcut = programs.join("Rostod.lnk");
-    if in_program_files(&exe) {
+    if crate::paths::in_program_files(&exe) {
         // The installer owns the all-users entry. Remove a per-user entry left
         // by an earlier portable run so the two cannot compete.
-        let machine = std::env::var_os("PROGRAMDATA").map(|root| {
-            PathBuf::from(root).join(r"Microsoft\Windows\Start Menu\Programs\Rostod.lnk")
-        });
+        let machine = crate::paths::common_start_menu_programs().map(|dir| dir.join("Rostod.lnk"));
         if machine.is_some_and(|path| path.is_file()) {
             let _ = std::fs::remove_file(&shortcut);
             return Ok(());
         }
     }
 
-    let icon = appdata.join(r"Rostod\rostod.ico");
+    let Some(icon) = crate::paths::roaming_dir().map(|dir| dir.join("rostod.ico")) else {
+        return Err("Windows reported no roaming app data folder for the icon.".into());
+    };
     crate::icon::write_ico(&icon).map_err(|err| format!("Could not write Rostod's icon: {err}"))?;
 
     let exe_w = wide(exe.as_os_str());
@@ -133,22 +130,6 @@ pub fn request_pin() -> Result<IAsyncOperation<bool>, String> {
 
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(std::iter::once(0)).collect()
-}
-
-/// Whether this is the installed copy under Program Files, rather than a
-/// development or portable build that has to make its own Start entry.
-fn in_program_files(exe: &Path) -> bool {
-    let exe = exe.to_string_lossy().to_lowercase();
-    ["PROGRAMFILES", "PROGRAMW6432"]
-        .iter()
-        .filter_map(std::env::var_os)
-        .any(|root| {
-            let root = PathBuf::from(root)
-                .to_string_lossy()
-                .trim_end_matches(['\\', '/'])
-                .to_lowercase();
-            !root.is_empty() && exe.starts_with(&format!("{root}\\"))
-        })
 }
 
 fn app_user_model_id() -> PROPERTYKEY {

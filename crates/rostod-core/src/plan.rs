@@ -10,7 +10,10 @@ pub const GAP: f32 = 8.0;
 pub const INDENT: f32 = 18.0;
 pub const GRID_COLS: usize = 3;
 pub const GRID_H: f32 = 50.0;
-pub const LIST_H: f32 = 39.0;
+pub const LIST_H: f32 = 44.0;
+/// All apps' Grid view: Start's columns of tiles, under a letter.
+pub const GRID_TILE_COLS: usize = 7;
+pub const GRID_TILE_H: f32 = 92.0;
 /// Pinned tiles, like the Start menu's grid.
 pub const PIN_COLS: usize = 8;
 pub const PIN_H: f32 = 104.0;
@@ -84,6 +87,8 @@ pub struct Row {
     pub items: Vec<Item>,
     pub cols: usize,
     pub height: f32,
+    /// Tiles stacked icon over name, as in Start's All apps grid.
+    pub vertical: bool,
     /// Contents of an expanded Start Menu folder are inset.
     pub indented: bool,
 }
@@ -129,6 +134,7 @@ impl Plan {
                 items: Vec::new(),
                 cols: PIN_COLS,
                 height: PIN_H,
+                vertical: true,
                 indented: false,
             });
             let visible = if pins_expanded {
@@ -217,6 +223,7 @@ impl Plan {
                             items: Vec::new(),
                             cols: 1,
                             height: LIST_H,
+                            vertical: false,
                             indented: false,
                         });
                     }
@@ -237,12 +244,32 @@ impl Plan {
                 }
             }
             ViewMode::NameGrid => {
-                for chunk in results.chunks(GRID_COLS) {
-                    rows.push(grid_row(
-                        chunk.iter().map(|&index| Item::App(index)).collect(),
-                        GRID_COLS,
-                        GRID_H,
-                    ));
+                // Start's All apps grid: an initial, then a row of tiles under it.
+                let mut current: Option<char> = None;
+                let mut row: Vec<Item> = Vec::new();
+                for &index in results {
+                    let letter = initial(&apps[index].name);
+                    if current != Some(letter) {
+                        if !row.is_empty() {
+                            rows.push(tile_row(std::mem::take(&mut row)));
+                        }
+                        current = Some(letter);
+                        rows.push(Row {
+                            header: Some(Header::Letter(letter.to_string())),
+                            items: Vec::new(),
+                            cols: GRID_TILE_COLS,
+                            height: GRID_TILE_H,
+                            vertical: true,
+                            indented: false,
+                        });
+                    }
+                    row.push(Item::App(index));
+                    if row.len() == GRID_TILE_COLS {
+                        rows.push(tile_row(std::mem::take(&mut row)));
+                    }
+                }
+                if !row.is_empty() {
+                    rows.push(tile_row(row));
                 }
             }
             ViewMode::Category => {
@@ -361,6 +388,7 @@ fn grid_row(items: Vec<Item>, cols: usize, height: f32) -> Row {
         items,
         cols,
         height,
+        vertical: false,
         indented: false,
     }
 }
@@ -369,6 +397,17 @@ fn list_row(item: Item) -> Row {
     grid_row(vec![item], 1, LIST_H)
 }
 
+/// One row of Start's All apps grid.
+fn tile_row(items: Vec<Item>) -> Row {
+    Row {
+        header: None,
+        items,
+        cols: GRID_TILE_COLS,
+        height: GRID_TILE_H,
+        vertical: true,
+        indented: false,
+    }
+}
 fn indented_row(item: Item) -> Row {
     Row {
         indented: true,
@@ -455,6 +494,27 @@ mod tests {
             names(&plan, &apps),
             vec!["7-Zip", "Adua", "apple", "Banana", "Zebra"]
         );
+    }
+
+    #[test]
+    fn grid_mode_puts_a_letter_above_each_row_of_tiles() {
+        let apps = vec![
+            app("Alpha"),
+            app("Anvil"),
+            app("Archer"),
+            app("Atlas"),
+            app("Audio"),
+            app("Azure"),
+            app("Axe"),
+            app("Beta"),
+        ];
+        let plan = build(&apps, ViewMode::NameGrid);
+
+        assert_eq!(headers(&plan), vec!["A", "B"]);
+        // Seven tiles per row, so the eighth app starts the next one.
+        let widths: Vec<usize> = plan.rows.iter().map(|row| row.items.len()).collect();
+        assert_eq!(widths, vec![0, 7, 0, 1]);
+        assert!(plan.rows[1].vertical);
     }
 
     #[test]

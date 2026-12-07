@@ -9,8 +9,8 @@ mod tabs;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use rostod_core::apps;
-use rostod_windows::{icon, icons, single, startup, taskbar, theme};
+use rostod_core::{apps, settings};
+use rostod_windows::{icon, icons, paths, single, startup, taskbar, theme};
 
 fn main() -> eframe::Result<()> {
     let index = apps::build_index();
@@ -82,6 +82,11 @@ fn main() -> eframe::Result<()> {
 
     // Started by the sign-in entry: wait in the tray rather than showing.
     let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
+
+    // The shell owns where user data lives, so the settings file follows it.
+    if let Some(dir) = paths::roaming_dir() {
+        settings::init(dir);
+    }
 
     let show_requested = Arc::new(AtomicBool::new(false));
     // Must run before eframe creates the window, so the window and Start

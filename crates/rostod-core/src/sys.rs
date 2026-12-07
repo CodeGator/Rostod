@@ -7,8 +7,20 @@ use std::path::PathBuf;
 
 /// `%SystemRoot%\System32\<name>`.
 pub fn system32(name: &str) -> PathBuf {
-    let root = std::env::var_os("SystemRoot")
+    root().join("System32").join(name)
+}
+
+/// Windows PowerShell 5.1, which is not in System32 itself but one level down.
+pub fn powershell() -> PathBuf {
+    root()
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+fn root() -> PathBuf {
+    std::env::var_os("SystemRoot")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    root.join("System32").join(name)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
 }

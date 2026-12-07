@@ -23,14 +23,14 @@ pub enum PinEntry {
     AppId(String),
 }
 
-/// Ask Windows for the current pinned list.
-pub fn export_layout() -> Option<Vec<PinEntry>> {
+/// Ask Windows for the current pinned list, or say why it could not be read.
+pub fn export_layout() -> Result<Vec<PinEntry>, String> {
     // Unique per process, and handed over through the environment rather than
     // spliced into the command text: a fixed name invites interference and a
     // quoted path lets PowerShell evaluate `$(...)` inside it.
     let path =
         std::env::temp_dir().join(format!("rostod-start-layout-{}.json", std::process::id()));
-    let status = Command::new(rostod_core::sys::system32("powershell.exe"))
+    let output = Command::new(rostod_core::sys::powershell())
         .env("ROSTOD_LAYOUT", &path)
         .args([
             "-NoProfile",
@@ -40,20 +40,26 @@ pub fn export_layout() -> Option<Vec<PinEntry>> {
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()?;
+        .map_err(|error| format!("PowerShell could not start: {error}"))?;
 
     let text = std::fs::read_to_string(&path).ok();
     let _ = std::fs::remove_file(&path);
-    if !status.status.success() {
-        return None;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let reason = stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("Export-StartLayout failed.");
+        return Err(reason.to_string());
     }
 
-    let entries = parse(&text?);
+    let text = text.ok_or("Windows did not write a Start layout file.")?;
+    let entries = parse(&text);
     if entries.is_empty() {
-        None
-    } else {
-        Some(entries)
+        return Err("The Start layout lists no pinned apps.".to_string());
     }
+    Ok(entries)
 }
 
 /// Pull the pins out of an `Export-StartLayout` file, in Start's order.
