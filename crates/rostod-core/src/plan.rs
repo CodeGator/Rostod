@@ -25,7 +25,9 @@ pub const CARD_H: f32 = 150.0;
 /// Accent swatches offered on the Themes page.
 /// Breathing room between the fixed Pinned block and the scrolling list.
 pub const PIN_GUTTER: f32 = 18.0;
-pub const PIN_ROWS: usize = 2;
+/// Pins shown before "Show more": one row, so the All view underneath keeps
+/// most of the panel rather than opening below a block of tiles.
+pub const PIN_ROWS: usize = 1;
 /// The Start menu only keeps a category when it holds at least this many apps;
 /// the rest fall into "Other".
 pub const MIN_GROUP: usize = 3;
@@ -568,6 +570,41 @@ mod tests {
         // Pinned header + one grid row are fixed; the rest scrolls.
         assert_eq!(plan.pinned_rows, 2);
         assert_eq!(plan.len(), 6);
+    }
+
+    #[test]
+    fn pins_collapse_to_one_row_until_they_are_expanded() {
+        let apps: Vec<AppEntry> = (0..12)
+            .map(|index| app(&format!("App {index:02}")))
+            .collect();
+        let results: Vec<usize> = (0..apps.len()).collect();
+        let pinned: Vec<PinCell> = (0..apps.len()).map(PinCell::App).collect();
+
+        let collapsed = Plan::build(
+            &results,
+            &apps,
+            ViewMode::NameGrid,
+            &pinned,
+            false,
+            &HashSet::new(),
+            false,
+        );
+
+        // Header plus one row of eight; the other four wait behind "Show more"
+        // so the All view keeps the rest of the panel.
+        assert_eq!(collapsed.pinned_rows, 2);
+        assert_eq!(collapsed.rows[1].items.len(), PIN_COLS);
+
+        let expanded = Plan::build(
+            &results,
+            &apps,
+            ViewMode::NameGrid,
+            &pinned,
+            true,
+            &HashSet::new(),
+            false,
+        );
+        assert_eq!(expanded.pinned_rows, 3);
     }
 
     #[test]
