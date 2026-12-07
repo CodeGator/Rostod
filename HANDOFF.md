@@ -1,5 +1,31 @@
 # Handoff
 
+## Test fixtures in the real settings (December 7, 2026)
+
+Report: the panel showed `Dev`, `Dev 2`, `Games` and `Media` tabs the user had never created, and
+they kept coming back after being deleted.
+
+What the evidence showed:
+
+- Tabs live in `%APPDATA%\Rostod\settings`, as `tab=` lines, and every build — debug, portable and
+  MSI — reads that one file.
+- `crates/rostod-app/src/tabs.rs` tests call `settings::save`, and a test process never calls
+  `settings::init`, so `settings_file()`'s `%APPDATA%` fallback aimed those saves at the real
+  profile. One `cargo test --workspace` wrote ten times in a second (`settings.log`), the last
+  leaving `dev` and `Dev 2`. Those saves also wrote `pins_imported=0` with no pins, so the next
+  launch took the profile for a fresh one and re-imported the Start pins over the user's own list.
+- A development build and an installed copy shared that file, so trying a change meant saving the
+  real settings aside first.
+
+Fix: `settings::save` writes nothing unless `init` has named the folder, so a process that was
+never told where user data lives — every test binary — cannot overwrite a profile. A debug build
+now reads and writes `Rostod\dev`, so a development copy has a profile to itself.
+
+Left open:
+
+- `settings.before-autoimport`, `settings.watch.log` and `view` in the roaming folder come from an
+  earlier instrumented build; nothing in this tree writes them and they can be deleted.
+
 ## The 0.3.0 console window (December 7, 2026)
 
 Report: the MSI-installed Rostod opened a black console window on start, read at first as

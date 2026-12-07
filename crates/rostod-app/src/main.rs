@@ -87,6 +87,10 @@ fn main() -> eframe::Result<()> {
     if let Some(dir) = paths::roaming_dir() {
         settings::init(dir);
     }
+    // The panel reopens at the size it was last left, so the window is created
+    // at that size rather than resized up to it on its first frame.
+    let settings = settings::load().unwrap_or_default();
+    let size = app::initial_size(&settings);
 
     let show_requested = Arc::new(AtomicBool::new(false));
     // Must run before eframe creates the window, so the window and Start
@@ -96,10 +100,14 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rostod")
-            .with_inner_size([app::WIN_W, app::WIN_H])
+            .with_inner_size([size.0, size.1])
+            // Resizable, but never smaller than the layout reads at or larger
+            // than a launcher has any business being.
+            .with_min_inner_size([app::MIN_W, app::MIN_H])
+            .with_max_inner_size([app::MAX_W, app::MAX_H])
             .with_decorations(false)
             .with_transparent(true)
-            .with_resizable(false)
+            .with_resizable(true)
             .with_taskbar(false)
             .with_always_on_top()
             .with_icon(Arc::new(egui::IconData {
@@ -117,6 +125,7 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app::RostodApp::new(
                 cc,
                 index,
+                settings,
                 show_requested,
                 start_hidden,
             )))

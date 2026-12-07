@@ -17,17 +17,28 @@ use windows::Win32::UI::Shell::{
 
 /// Rostod's roaming folder: the settings file and the icon its Start entry
 /// points at, which should follow the user between machines.
+///
+/// A development build gets a profile of its own, so running one can never
+/// rewrite the settings of the copy the user actually runs.
 pub fn roaming_dir() -> Option<PathBuf> {
-    known_folder(&FOLDERID_RoamingAppData)
-        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
-        .map(|base| base.join("Rostod"))
+    profile_dir(&FOLDERID_RoamingAppData, "APPDATA")
 }
 
 /// Rostod's local folder: caches, which must not roam.
 pub fn local_dir() -> Option<PathBuf> {
-    known_folder(&FOLDERID_LocalAppData)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
-        .map(|base| base.join("Rostod"))
+    profile_dir(&FOLDERID_LocalAppData, "LOCALAPPDATA")
+}
+
+/// One of the shell's app data folders, under Rostod's own subfolder, and
+/// under `dev` when this is a debug build.
+fn profile_dir(id: &GUID, env: &str) -> Option<PathBuf> {
+    let base = known_folder(id).or_else(|| std::env::var_os(env).map(PathBuf::from))?;
+    let rostod = base.join("Rostod");
+    Some(if cfg!(debug_assertions) {
+        rostod.join("dev")
+    } else {
+        rostod
+    })
 }
 
 /// The per-user Start menu's `Programs` folder.
@@ -74,7 +85,15 @@ mod tests {
         let roaming = roaming_dir().expect("a roaming app data folder");
         let local = local_dir().expect("a local app data folder");
         assert!(roaming.is_absolute() && local.is_absolute());
-        assert_eq!(roaming.file_name().unwrap(), "Rostod");
+        // A debug build keeps its own profile: a test run or a development
+        // build must not sit in the signed-in user's real settings folder.
+        let expected = if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "Rostod"
+        };
+        assert_eq!(roaming.file_name().unwrap(), expected);
+        assert_eq!(local.file_name().unwrap(), expected);
         assert!(start_menu_programs().is_some());
         assert!(common_start_menu_programs().is_some());
     }

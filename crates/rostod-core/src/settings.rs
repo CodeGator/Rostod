@@ -96,6 +96,10 @@ impl ThemeMode {
 /// The shortcut that summons Rostod, in settings form.
 pub const DEFAULT_HOTKEY: &str = "ctrl+alt+space";
 
+/// The panel's size in logical points before it has ever been resized.
+pub const DEFAULT_WIDTH: f32 = 760.0;
+pub const DEFAULT_HEIGHT: f32 = 600.0;
+
 /// Where the panel sits on its monitor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Anchor {
@@ -206,6 +210,9 @@ pub struct Settings {
     pub anchor: Anchor,
     /// Which display it opens on.
     pub monitor: MonitorChoice,
+    /// The panel's size in logical points, as it was last dragged out.
+    pub width: f32,
+    pub height: f32,
     /// Light or dark, or whatever Windows is using.
     pub theme: ThemeMode,
     /// Accent as `RRGGBB`; `None` follows the Windows accent.
@@ -231,6 +238,8 @@ impl Default for Settings {
             pins_expanded: false,
             anchor: Anchor::Center,
             monitor: MonitorChoice::Primary,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
             theme: ThemeMode::System,
             accent: None,
             hotkey: DEFAULT_HOTKEY.to_string(),
@@ -468,9 +477,13 @@ fn note(event: &str, text: &str) {
 fn note(_event: &str, _text: &str) {}
 
 pub fn save(settings: &Settings) {
-    let Some(path) = settings_file() else {
+    // Writing is reserved for a process that was told where the user's data
+    // lives. A test binary never calls [`init`], so a run of the test suite
+    // cannot overwrite a real profile with the fixtures it builds.
+    let Some(dir) = DATA_DIR.get() else {
         return;
     };
+    let path = dir.join("settings");
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -512,6 +525,19 @@ fn parse(text: &str) -> Settings {
             }
         } else if let Some(value) = line.strip_prefix("monitor=") {
             settings.monitor = MonitorChoice::parse(value);
+        } else if let Some(value) = line.strip_prefix("size=") {
+            // Out-of-range and unreadable sizes keep the default; the panel
+            // clamps whatever it reads to its limits when it is placed.
+            if let Some((width, height)) = value.split_once('x') {
+                if let (Ok(width), Ok(height)) =
+                    (width.trim().parse::<f32>(), height.trim().parse::<f32>())
+                {
+                    if width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0 {
+                        settings.width = width;
+                        settings.height = height;
+                    }
+                }
+            }
         } else if let Some(value) = line.strip_prefix("theme=") {
             if let Some(mode) = ThemeMode::parse(value) {
                 settings.theme = mode;
@@ -578,6 +604,10 @@ fn render(settings: &Settings) -> String {
     ));
     out.push_str(&format!("anchor={}\n", settings.anchor.as_str()));
     out.push_str(&format!("monitor={}\n", settings.monitor.as_str()));
+    out.push_str(&format!(
+        "size={:.0}x{:.0}\n",
+        settings.width, settings.height
+    ));
     out.push_str(&format!("theme={}\n", settings.theme.as_str()));
     out.push_str(&format!(
         "accent={}\n",
@@ -820,6 +850,46 @@ mod tests {
         assert_eq!(
             restored.monitor,
             MonitorChoice::Device(r"\\.\DISPLAY2".to_string())
+        );
+    }
+
+    #[test]
+    fn saving_writes_where_init_points_the_file() {
+        // The one test that names a folder of its own; every other test leaves
+        // the file unwritten, which is what keeps a test run off the profile.
+        let dir = std::env::temp_dir().join(format!("rostod-settings-{}", std::process::id()));
+        init(dir.clone());
+        let settings = Settings {
+            width: 900.0,
+            height: 650.0,
+            ..Settings::default()
+        };
+
+        save(&settings);
+
+        let text = std::fs::read_to_string(dir.join("settings")).expect("a written settings file");
+        let restored = parse(&text);
+        assert_eq!((restored.width, restored.height), (900.0, 650.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_resized_panel_reopens_at_that_size() {
+        let settings = Settings {
+            width: 880.0,
+            height: 720.0,
+            ..Settings::default()
+        };
+
+        let restored = parse(&render(&settings));
+
+        assert_eq!((restored.width, restored.height), (880.0, 720.0));
+        // A file without the line, or with a size it cannot read, keeps the
+        // default the panel has always opened at.
+        let untouched = parse("view=category\nsize=wide\n");
+        assert_eq!(
+            (untouched.width, untouched.height),
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
         );
     }
 

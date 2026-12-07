@@ -39,8 +39,37 @@ use rostod_windows::taskbar;
 use rostod_windows::theme::Theme;
 use rostod_windows::tray;
 
-pub const WIN_W: f32 = 760.0;
-pub const WIN_H: f32 = 600.0;
+/// The panel is resizable, between a size the layout still reads at and one
+/// that stops being a launcher and starts being a window.
+pub const MIN_W: f32 = 520.0;
+pub const MIN_H: f32 = 400.0;
+pub const MAX_W: f32 = 1200.0;
+pub const MAX_H: f32 = 1000.0;
+
+/// The panel's opening size: the one it was last left at, kept inside its
+/// limits. A monitor too small to show it clamps it again when it is placed.
+pub fn initial_size(settings: &Settings) -> (f32, f32) {
+    (
+        settings.width.clamp(MIN_W, MAX_W),
+        settings.height.clamp(MIN_H, MAX_H),
+    )
+}
+
+/// A size the panel can open at on this monitor: within its limits, and no
+/// larger than the work area, measured in the logical points it is laid out in.
+fn fit_size(size: (f32, f32), monitor: &monitors::Monitor) -> (f32, f32) {
+    let scale = if monitor.scale > 0.1 {
+        monitor.scale
+    } else {
+        1.0
+    };
+    let room_w = monitor.work.w as f32 / scale;
+    let room_h = monitor.work.h as f32 / scale;
+    (
+        size.0.clamp(MIN_W, MAX_W.min(room_w).max(MIN_W)),
+        size.1.clamp(MIN_H, MAX_H.min(room_h).max(MIN_H)),
+    )
+}
 
 /// Room the All section keeps when the Pinned block is expanded, so pins can
 /// take the rest of the window without hiding the list altogether.
@@ -171,6 +200,7 @@ impl RostodApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         apps: Vec<AppEntry>,
+        settings: Settings,
         show_requested: Arc<AtomicBool>,
         start_hidden: bool,
     ) -> Self {
@@ -182,14 +212,13 @@ impl RostodApp {
         // per-user entry pointing at this copy before the pin is requested.
         let pin_note = taskbar::ensure_start_entry().err();
 
-        // Settings first: the saved summon shortcut is registered below.
+        // The settings come in from `main`, which also sized the window from
+        // them, so the saved summon shortcut is registered below.
         //
         // Nothing is seeded into the pins: a pin names a shortcut that exists on
         // this machine only, so any invented list would be wrong on the next
         // one. A fresh profile opens with an empty Pinned block and fills it by
         // pinning, or all at once from the preferences with "Sync from Start".
-        let settings = settings::load().unwrap_or_default();
-
         let (manager, hotkey, hotkey_ok) = register_hotkey(&settings.hotkey);
 
         // Wake the UI from any thread when the global hotkey fires.
@@ -639,14 +668,32 @@ impl RostodApp {
         let Some(monitor) = monitors::resolve(&self.monitors, &self.settings.monitor) else {
             return;
         };
-        let (x, y) = monitors::anchor_pos(
-            &monitor.work,
-            monitor.scale,
-            (WIN_W, WIN_H),
-            self.settings.anchor,
-        );
+        let size = fit_size((self.settings.width, self.settings.height), &monitor);
+        // A size saved on another monitor, or dragged past this one's edges,
+        // is brought back in before the anchor is worked out from it.
+        let now = ctx.screen_rect().size();
+        if (now.x - size.0).abs() > 0.5 || (now.y - size.1).abs() > 0.5 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(size.0, size.1)));
+        }
+        let (x, y) = monitors::anchor_pos(&monitor.work, monitor.scale, size, self.settings.anchor);
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
         self.positioned = true;
+    }
+
+    /// Remember a size the user dragged out, once the drag has settled.
+    fn track_size(&mut self, ctx: &egui::Context) {
+        // Mid-drag the size changes every frame; write it once, when it stops.
+        if ctx.input(|input| input.pointer.any_down()) {
+            return;
+        }
+        let size = ctx.screen_rect().size();
+        let (width, height) = (size.x.clamp(MIN_W, MAX_W), size.y.clamp(MIN_H, MAX_H));
+        if (width - self.settings.width).abs() > 0.5 || (height - self.settings.height).abs() > 0.5
+        {
+            self.settings.width = width;
+            self.settings.height = height;
+            settings::save(&self.settings);
+        }
     }
 
     fn handle_focus(&mut self, ctx: &egui::Context) {
@@ -2632,6 +2679,7 @@ impl eframe::App for RostodApp {
                 self.place(ctx);
             }
         }
+        self.track_size(ctx);
         self.handle_focus(ctx);
 
         // A tab page draws its own grid; Start's plan is not needed there.
@@ -3310,4 +3358,52 @@ fn picker_row(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(scale: f32) -> monitors::Monitor {
+        monitors::Monitor {
+            device: r"\\.\DISPLAY1".to_string(),
+            primary: true,
+            // 1920 x 1040 at 100%: a 1080p display less its taskbar.
+            work: monitors::WorkArea {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1040,
+            },
+            scale,
+        }
+    }
+
+    #[test]
+    fn the_panel_stays_between_its_limits() {
+        let display = monitor(1.0);
+
+        assert_eq!(fit_size((200.0, 200.0), &display), (MIN_W, MIN_H));
+        assert_eq!(fit_size((5000.0, 5000.0), &display), (MAX_W, MAX_H));
+        // A size inside the limits is kept as it was dragged out.
+        assert_eq!(fit_size((880.0, 720.0), &display), (880.0, 720.0));
+    }
+
+    #[test]
+    fn a_smaller_monitor_caps_the_panel_before_the_limits_do() {
+        // 1280 x 720 at 100% still leaves room for the full maximum.
+        let small = monitors::Monitor {
+            work: monitors::WorkArea {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 720,
+            },
+            ..monitor(1.0)
+        };
+        assert_eq!(fit_size((5000.0, 5000.0), &small), (MAX_W, 720.0));
+
+        // At 200% the same display has half the points to offer.
+        assert_eq!(fit_size((5000.0, 5000.0), &monitor(2.0)), (960.0, 520.0));
+    }
 }

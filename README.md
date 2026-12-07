@@ -58,6 +58,11 @@ cargo build --release -p rostod-app
 cargo run --release -p rostod-app
 ```
 
+A debug build keeps its own data folder (`%APPDATA%\Rostod\dev`, and its caches under
+`%LOCALAPPDATA%\Rostod\dev`), so a development run never reads or rewrites the settings of an
+installed copy. Only a process that has been told where user data lives can save settings at all,
+so running the test suite cannot overwrite a profile either.
+
 Build the Windows installer (output: `target\installer\Rostod-<version>-x64.msi`):
 
 ```powershell
