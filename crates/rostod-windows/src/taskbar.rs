@@ -37,6 +37,13 @@ pub fn set_process_app_id() {
 /// installed copy leaves this to its installer, which owns an all-users entry
 /// with the same AppUserModelID.
 pub fn ensure_start_entry() -> Result<(), String> {
+    // A development build is a console binary in a `target` folder, so an
+    // entry pointing at it turns "Rostod" in Start into a console window.
+    // Only an installed or portable release build belongs there.
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+
     let exe = std::env::current_exe()
         .map_err(|err| format!("Could not find Rostod's own path: {err}"))?;
     let Some(programs) = crate::paths::start_menu_programs() else {
