@@ -68,7 +68,11 @@ fn scan() -> Uninstallers {
 }
 
 /// The uninstaller for `name`: an exact display name first, then the shortest
-/// entry that carries the name as whole words (publishers prefix their names).
+/// entry that carries every word of the name as a whole word. Publishers
+/// prefix their names and version words land in the middle of them, so
+/// "Visual Studio Insiders" has to find "Microsoft Visual Studio 2022
+/// Insiders"; a word the entry does not have still rules it out, so "Git"
+/// never matches "GitHub Desktop".
 pub fn uninstaller<'a>(found: &'a Uninstallers, name: &str) -> Option<&'a String> {
     let target = normalize(name);
     if target.is_empty() {
@@ -77,10 +81,13 @@ pub fn uninstaller<'a>(found: &'a Uninstallers, name: &str) -> Option<&'a String
     if let Some(command) = found.get(&target) {
         return Some(command);
     }
-    let needle = format!(" {target} ");
+    let words: Vec<&str> = target.split(' ').collect();
     found
         .iter()
-        .filter(|(display, _)| format!(" {display} ").contains(&needle))
+        .filter(|(display, _)| {
+            let entry: Vec<&str> = display.split(' ').collect();
+            words.iter().all(|word| entry.contains(word))
+        })
         .min_by_key(|(display, _)| display.len())
         .map(|(_, command)| command)
 }
@@ -203,6 +210,27 @@ mod tests {
         assert_eq!(
             uninstaller(&found, "Visual Studio Code").map(String::as_str),
             Some("code-uninstall")
+        );
+    }
+
+    #[test]
+    fn a_version_word_in_the_middle_is_tolerated() {
+        let found = map(&[("Microsoft Visual Studio 2022 Insiders", "vs-uninstall")]);
+
+        assert_eq!(
+            uninstaller(&found, "Visual Studio Insiders").map(String::as_str),
+            Some("vs-uninstall")
+        );
+    }
+
+    #[test]
+    fn a_word_the_entry_does_not_have_rules_it_out() {
+        let found = map(&[("Microsoft Visual Studio Insiders", "vs-uninstall")]);
+
+        // "Blend" names a tool inside Visual Studio, not the suite itself.
+        assert_eq!(
+            uninstaller(&found, "Blend for Visual Studio Insiders"),
+            None
         );
     }
 
