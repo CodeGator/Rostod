@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "rostod-app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2121,11 +2121,11 @@ dependencies = [
 
 [[package]]
 name = "rostod-core"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "rostod-windows"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "eframe",
  "egui",
