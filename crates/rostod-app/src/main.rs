@@ -83,13 +83,27 @@ fn main() -> eframe::Result<()> {
     // Started by the sign-in entry: wait in the tray rather than showing.
     let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
 
-    // The shell owns where user data lives, so the settings file follows it.
+    // The shell owns where user data lives, so the settings files follow it:
+    // preferences roam, while placement and backups stay on this PC.
     if let Some(dir) = paths::roaming_dir() {
-        settings::init(dir);
+        let local = paths::local_dir().unwrap_or_else(|| dir.clone());
+        settings::init(dir, local);
     }
     // The panel reopens at the size it was last left, so the window is created
     // at that size rather than resized up to it on its first frame.
-    let settings = settings::load().unwrap_or_default();
+    let (settings, settings_note) = match settings::load() {
+        settings::Loaded::Read(settings) => (settings, None),
+        settings::Loaded::Missing => (settings::Settings::default(), None),
+        // The profile is left exactly where it is: the panel starts fresh and
+        // says why rather than letting an empty window look like lost data.
+        settings::Loaded::Unreadable(reason) => (
+            settings::Settings::default(),
+            Some(format!(
+                "Rostod could not read your saved settings ({reason}). The file was left \
+                 untouched; changes made now are kept in settings.new beside it."
+            )),
+        ),
+    };
     let size = app::initial_size(&settings);
 
     let show_requested = Arc::new(AtomicBool::new(false));
@@ -126,6 +140,7 @@ fn main() -> eframe::Result<()> {
                 cc,
                 index,
                 settings,
+                settings_note,
                 show_requested,
                 start_hidden,
             )))

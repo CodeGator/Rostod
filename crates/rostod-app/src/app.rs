@@ -160,6 +160,9 @@ pub struct RostodApp {
     /// Launched at sign-in: hide the panel once the event loop is running.
     start_hidden: bool,
     folders_expanded: HashSet<String>,
+    /// Why the saved settings could not be read, if they could not: said in
+    /// Preferences, so an empty panel comes with its reason.
+    settings_note: Option<String>,
     settings: Settings,
     /// Which tab is open, and the strip's editor, picker and drag.
     tabs: TabView,
@@ -209,6 +212,7 @@ impl RostodApp {
         cc: &eframe::CreationContext<'_>,
         apps: Vec<AppEntry>,
         settings: Settings,
+        settings_note: Option<String>,
         show_requested: Arc<AtomicBool>,
         start_hidden: bool,
     ) -> Self {
@@ -306,6 +310,7 @@ impl RostodApp {
             pin_note,
             start_hidden,
             folders_expanded: HashSet::new(),
+            settings_note,
             settings,
             tabs: TabView::default(),
             store_rx: Some(apps::spawn_uwp_lookup()),
@@ -2665,6 +2670,30 @@ impl RostodApp {
                                                 RichText::new(self.pin_note.as_deref().unwrap_or(
                                                     "Windows asks before adding the icon. It stays on the taskbar and opens this menu.",
                                                 ))
+                                                .size(10.5)
+                                                .color(theme.dim),
+                                            );
+
+                                            pref_section(ui, &theme, &strong, "Settings", false);
+                                            if let Some(note) = &self.settings_note {
+                                                ui.label(
+                                                    RichText::new(note)
+                                                        .size(10.5)
+                                                        .color(theme.text),
+                                                );
+                                                ui.add_space(4.0);
+                                            }
+                                            ui.label(
+                                                RichText::new(
+                                                    match (settings::path(), settings::local_folder()) {
+                                                        (Some(prefs), Some(local)) => format!(
+                                                            "Preferences are saved in {}. Window placement and the backups are kept on this PC in {}. Before each write Rostod keeps the profile it replaces as settings.bak, and the one from before this version's first save as settings.<version>.bak; no release or uninstall removes either.",
+                                                            prefs.display(),
+                                                            local.display()
+                                                        ),
+                                                        _ => "Preferences are saved under %APPDATA%\\Rostod; window placement and backups under %LOCALAPPDATA%\\Rostod.".to_string(),
+                                                    },
+                                                )
                                                 .size(10.5)
                                                 .color(theme.dim),
                                             );

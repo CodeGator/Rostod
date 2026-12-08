@@ -17,6 +17,10 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Rostod is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- The profile (`%APPDATA%\Rostod`) is deliberately not part of this package. Windows
+         Installer only removes files a package owns, so installing, upgrading, repairing or
+         uninstalling Rostod can never delete the user's tabs, pins and settings. -->
+
     <Icon Id="rostod.ico" SourceFile="$(var.AssetsDir)\rostod.ico" />
     <Property Id="ARPPRODUCTICON" Value="rostod.ico" />
 

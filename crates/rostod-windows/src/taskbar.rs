@@ -37,10 +37,12 @@ pub fn set_process_app_id() {
 /// installed copy leaves this to its installer, which owns an all-users entry
 /// with the same AppUserModelID.
 pub fn ensure_start_entry() -> Result<(), String> {
-    // A development build is a console binary in a `target` folder, so an
-    // entry pointing at it turns "Rostod" in Start into a console window.
-    // Only an installed or portable release build belongs there.
-    if cfg!(debug_assertions) {
+    // A build made from a `target` folder is a development binary (a debug one
+    // still opens a console), so an entry pointing at it turns "Rostod" in
+    // Start into a console window, and trying one should leave the Start menu
+    // exactly as the installed copy left it. Only an installed or portable
+    // release build belongs there.
+    if crate::paths::development_copy() {
         return Ok(());
     }
 

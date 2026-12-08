@@ -58,10 +58,11 @@ cargo build --release -p rostod-app
 cargo run --release -p rostod-app
 ```
 
-A debug build keeps its own data folder (`%APPDATA%\Rostod\dev`, and its caches under
-`%LOCALAPPDATA%\Rostod\dev`), so a development run never reads or rewrites the settings of an
-installed copy. Only a process that has been told where user data lives can save settings at all,
-so running the test suite cannot overwrite a profile either.
+A build that came out of a `target` folder — a debug build, a release build started with `cargo`,
+or a test — keeps its own data folder (`%APPDATA%\Rostod\dev`, and its caches under
+`%LOCALAPPDATA%\Rostod\dev`), so working on Rostod never reads or rewrites the settings of the copy
+the user runs. Only a process that has been told where user data lives can save settings at all, so
+running the test suite cannot overwrite a profile either.
 
 Build the Windows installer (output: `target\installer\Rostod-<version>-x64.msi`):
 
@@ -71,7 +72,9 @@ powershell -ExecutionPolicy Bypass -File tools\build-installer.ps1
 
 The MSI installs Rostod to Program Files for all users, adds an all-users Start shortcut carrying
 Rostod's AppUserModelID, and registers the app in Windows' installed-apps list for clean upgrades
-and removal. The release workflow builds the MSI, a portable ZIP and `SHA256SUMS.txt`.
+and removal. The profile is deliberately not part of the package, so installing, upgrading,
+repairing or removing Rostod never touches the user's tabs and pins. The release workflow builds
+the MSI, a portable ZIP and `SHA256SUMS.txt`.
 
 Before opening a pull request, please make sure the checks pass:
 
@@ -81,9 +84,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-Settings are stored as `key=value` lines in `%APPDATA%\Rostod\settings`; delete that file to reset
-the app. `rostod.exe --scan` prints the discovered app index, `--icons` reports which apps yield a
-real icon, and `--startup` starts the app in the tray without showing the panel.
+Preferences, tabs, pins and hidden apps are stored as `key=value` lines in
+`%APPDATA%\Rostod\settings`, so they follow a roamed profile. What only means something on this
+PC stays in `%LOCALAPPDATA%\Rostod`: window placement in `placement`, the icon cache in `icons`,
+and the backups of the settings file. Delete the roamed `settings` file to reset the app. Before
+each write Rostod keeps the profile it replaces as `settings.bak`, and the profile from before a
+version's first write as `settings.<version>.bak`, so an upgrade or a bad write can always be
+undone by copying one back. A profile that cannot be read is left untouched and new lines go to
+`settings.new`, with the reason shown in Preferences. `rostod.exe --scan` prints the discovered
+app index, `--icons` reports which apps yield a real icon, and `--startup` starts the app in the
+tray without showing the panel.
 
 ## Feedback and contributing
 

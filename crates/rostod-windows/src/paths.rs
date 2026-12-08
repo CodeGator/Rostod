@@ -24,21 +24,59 @@ pub fn roaming_dir() -> Option<PathBuf> {
     profile_dir(&FOLDERID_RoamingAppData, "APPDATA")
 }
 
-/// Rostod's local folder: caches, which must not roam.
+/// Rostod's local folder: caches, window placement and the backups of the
+/// preferences file — data that only means something on this PC.
 pub fn local_dir() -> Option<PathBuf> {
     profile_dir(&FOLDERID_LocalAppData, "LOCALAPPDATA")
 }
 
 /// One of the shell's app data folders, under Rostod's own subfolder, and
-/// under `dev` when this is a debug build.
+/// under `dev` for a build that came out of a `target` folder.
 fn profile_dir(id: &GUID, env: &str) -> Option<PathBuf> {
     let base = known_folder(id).or_else(|| std::env::var_os(env).map(PathBuf::from))?;
     let rostod = base.join("Rostod");
-    Some(if cfg!(debug_assertions) {
+    Some(if development_copy() {
         rostod.join("dev")
     } else {
         rostod
     })
+}
+
+/// Whether this process is a development or test build. Every one of those is
+/// compiled into a `target` folder, while the copy the user runs comes either
+/// from Program Files or from a portable zip unpacked anywhere else. Such a
+/// build keeps a profile of its own, so nothing done while working on Rostod —
+/// a debug run, a release build started from `target`, `--scan`, `--icons`, or
+/// a test — can read or rewrite the installed copy's tabs, pins and settings.
+pub fn development_copy() -> bool {
+    cfg!(debug_assertions) || std::env::current_exe().is_ok_and(|exe| built_in_target(&exe))
+}
+
+/// Whether `exe` sits in a `target` folder, which is where cargo puts every
+/// build it makes: `target\debug\rostod.exe`, `target\release\rostod.exe`, or
+/// a test binary under `target\debug\deps`.
+fn built_in_target(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    // `deps` holds test binaries; the profile folder holds the rest.
+    let profile = if is_named(dir, "deps") {
+        dir.parent()
+    } else {
+        Some(dir)
+    };
+    let Some(profile) = profile else {
+        return false;
+    };
+    (is_named(profile, "debug") || is_named(profile, "release"))
+        && profile
+            .parent()
+            .is_some_and(|target| is_named(target, "target"))
+}
+
+fn is_named(dir: &Path, wanted: &str) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
 }
 
 /// The per-user Start menu's `Programs` folder.
@@ -85,17 +123,37 @@ mod tests {
         let roaming = roaming_dir().expect("a roaming app data folder");
         let local = local_dir().expect("a local app data folder");
         assert!(roaming.is_absolute() && local.is_absolute());
-        // A debug build keeps its own profile: a test run or a development
-        // build must not sit in the signed-in user's real settings folder.
-        let expected = if cfg!(debug_assertions) {
-            "dev"
-        } else {
-            "Rostod"
-        };
+        // A development build keeps its own profile: a test run or a
+        // development build must not sit in the signed-in user's real
+        // settings folder.
+        let expected = if development_copy() { "dev" } else { "Rostod" };
         assert_eq!(roaming.file_name().unwrap(), expected);
         assert_eq!(local.file_name().unwrap(), expected);
         assert!(start_menu_programs().is_some());
         assert!(common_start_menu_programs().is_some());
+    }
+
+    #[test]
+    fn a_build_from_a_target_folder_keeps_its_own_profile() {
+        // Both of cargo's profiles, including the release build the installer
+        // is made from, so trying one can never touch the installed profile.
+        assert!(built_in_target(Path::new(
+            r"D:\Me\CodeGator\Products\Rostod\target\release\rostod.exe"
+        )));
+        assert!(built_in_target(Path::new(
+            r"C:\src\Rostod\target\debug\deps\rostod-1a2b3c.exe"
+        )));
+        // The installed and portable copies are what the user runs, so they
+        // keep the profile the user has.
+        assert!(!built_in_target(Path::new(
+            r"C:\Program Files\Rostod\rostod.exe"
+        )));
+        assert!(!built_in_target(Path::new(r"D:\Tools\Rostod\rostod.exe")));
+    }
+
+    #[test]
+    fn a_test_run_reads_the_development_profile() {
+        assert!(development_copy());
     }
 
     #[test]

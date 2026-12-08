@@ -1,5 +1,50 @@
 # Handoff
 
+## Roaming and local data split (December 8, 2026)
+
+`anchor=`, `monitor=` and `size=` only mean something on the machine that wrote them, and the
+backups are recovery data for that same machine, so both moved out of the roamed profile:
+
+- `%APPDATA%\Rostod\settings` — preferences, tabs, pins, hidden apps.
+- `%LOCALAPPDATA%\Rostod\placement` — where the panel sits and which display it opens on.
+- `%LOCALAPPDATA%\Rostod\settings.bak` and `settings.<version>.bak` — the backup copies.
+- `%LOCALAPPDATA%\Rostod\icons` — the icon cache, as before.
+
+A profile written before the split still carries its placement lines. `parse` applies them, and
+the next save writes them to the local file and drops them from the roamed one, so nothing has to
+be migrated by hand or deleted.
+
+## Tabs and pins lost on a new release (December 8, 2026)
+
+Report: every release ended with the saved tabs and pins gone, and rebuilding them.
+
+What the evidence showed:
+
+- Only the installer had ever been cleared of user data: the MSI owns Program Files and the
+  all-users Start shortcut, never `%APPDATA%\Rostod`, so an upgrade could not delete the profile.
+  The loss came from something that wrote the profile, and the write had no safety net: one save
+  replaced the only copy.
+- A development profile was chosen by `cfg!(debug_assertions)` alone, so a release build run from
+  `target\release` (`cargo run --release`, or the exe the installer is made from) read and rewrote
+  the installed copy's profile, as did the portable build.
+- `load()` returned `None` for any read error and `main` fell back to `Settings::default()`, so a
+  profile Windows refused to hand over was replaced by an empty one on the next save.
+
+Fix:
+
+- A build run from a `target` folder keeps `Rostod\dev` (crates/rostod-windows/src/paths.rs), so
+  no debug, release-from-target, `--scan`, `--icons` or test run can see the installed profile.
+  The installed and portable copies keep the profile the user has.
+- `settings::save` copies the profile it is about to replace to `settings.bak`, and the profile
+  from before this version's first write to `settings.<version>.bak`. Neither is ever removed.
+- A profile that exists but cannot be read is reported as `Loaded::Unreadable`, never as a fresh
+  one: the file is left alone, new lines go to `settings.new`, and Preferences says why.
+
+Left open:
+
+- `settings.before-autoimport`, `settings.watch.log` and `view` in the roaming folder come from an
+  earlier instrumented build; nothing in this tree writes them and they can be deleted.
+
 ## Test fixtures in the real settings (December 7, 2026)
 
 Report: the panel showed `Dev`, `Dev 2`, `Games` and `Media` tabs the user had never created, and

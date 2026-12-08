@@ -1,15 +1,23 @@
-//! Persisted preferences (`%APPDATA%\Rostod\settings`).
+//! Persisted preferences (`%APPDATA%\Rostod\settings`), with the parts that
+//! only mean something on this PC — window placement and the backups a bad
+//! write can be undone from — in `%LOCALAPPDATA%\Rostod`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The app's data folder, as the shell reported it. Set once at startup.
+/// The folder the shell says the user's roaming data belongs in. Set once at
+/// startup; until it is, nothing is saved.
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// Point the settings file at the folder Windows says to use. Without this the
-/// file falls back to `%APPDATA%\Rostod`.
-pub fn init(data_dir: PathBuf) {
+/// The folder for the data that never leaves this PC: window placement and the
+/// backups. Set once at startup, beside [`DATA_DIR`].
+static LOCAL_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Point the settings files at the folders Windows says to use. Without this
+/// nothing is saved, which is what keeps a test run off a real profile.
+pub fn init(data_dir: PathBuf, local_dir: PathBuf) {
     let _ = DATA_DIR.set(data_dir);
+    let _ = LOCAL_DIR.set(local_dir);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -506,20 +514,76 @@ impl Settings {
     }
 }
 
+/// The preferences' file name, inside the roamed folder [`init`] names.
+const PROFILE: &str = "settings";
+/// The machine-only file: where the panel sits, and on which display.
+const PLACEMENT: &str = "placement";
+
 fn settings_file() -> Option<PathBuf> {
     if let Some(dir) = DATA_DIR.get() {
-        return Some(dir.join("settings"));
+        return Some(dir.join(PROFILE));
     }
     let base = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(base).join("Rostod").join("settings"))
+    Some(PathBuf::from(base).join("Rostod").join(PROFILE))
 }
 
-/// `None` means there is no saved configuration yet.
-pub fn load() -> Option<Settings> {
-    let path = settings_file()?;
-    let text = std::fs::read_to_string(&path).ok()?;
-    note(&format!("load {}", path.display()), &text);
-    Some(parse(&text))
+fn placement_file() -> Option<PathBuf> {
+    if let Some(dir) = LOCAL_DIR.get() {
+        return Some(dir.join(PLACEMENT));
+    }
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("Rostod").join(PLACEMENT))
+}
+
+/// Where this copy keeps its preferences, once the shell has said where user
+/// data lives. Preferences shows it, so the file can be found without guessing.
+pub fn path() -> Option<PathBuf> {
+    settings_file()
+}
+
+/// Where this copy keeps what never leaves this PC: window placement and the
+/// backups of the preferences file.
+pub fn local_folder() -> Option<PathBuf> {
+    if let Some(dir) = LOCAL_DIR.get() {
+        return Some(dir.clone());
+    }
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("Rostod"))
+}
+
+/// What reading the profile found. A file that is there but cannot be read is
+/// reported as such rather than as a fresh profile: nothing this run saves may
+/// replace settings it never managed to see.
+#[derive(Debug)]
+pub enum Loaded {
+    /// No profile yet: a new installation, or one the user cleared.
+    Missing,
+    Read(Settings),
+    /// The file is there, but Windows would not hand it over.
+    Unreadable(String),
+}
+
+pub fn load() -> Loaded {
+    match (settings_file(), placement_file()) {
+        (Some(prefs), Some(placement)) => load_from(&prefs, &placement),
+        _ => Loaded::Missing,
+    }
+}
+
+fn load_from(prefs: &Path, placement: &Path) -> Loaded {
+    let mut text = match std::fs::read_to_string(prefs) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Loaded::Missing,
+        Err(err) => return Loaded::Unreadable(err.to_string()),
+    };
+    // Placement stays on the machine that made it. A profile written before it
+    // had a file of its own still carries the lines, and they apply until the
+    // next save moves them. The local file is read second, so it wins.
+    if let Ok(placement) = std::fs::read_to_string(placement) {
+        text.push_str(&placement);
+    }
+    note(&format!("load {}", prefs.display()), &text);
+    Loaded::Read(parse(&text))
 }
 
 /// A debug-build trail of settings reads and writes, in `settings.log` beside
@@ -560,22 +624,58 @@ pub fn save(settings: &Settings) {
     // Writing is reserved for a process that was told where the user's data
     // lives. A test binary never calls [`init`], so a run of the test suite
     // cannot overwrite a real profile with the fixtures it builds.
-    let Some(dir) = DATA_DIR.get() else {
+    let (Some(prefs), Some(local)) = (DATA_DIR.get(), LOCAL_DIR.get()) else {
         return;
     };
-    let path = dir.join("settings");
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // Write beside the file and rename, so a failed or partial write cannot
-    // leave the user with no pins and no tabs.
-    let text = render(settings);
-    let temp = path.with_extension("tmp");
-    if std::fs::write(&temp, &text).is_err() {
+    save_to(prefs, local, settings);
+}
+
+fn save_to(prefs_dir: &Path, local_dir: &Path, settings: &Settings) {
+    let path = prefs_dir.join(PROFILE);
+    let text = render_preferences(settings);
+
+    // A profile this process could not read is never replaced. The new lines
+    // go beside it in `settings.new` instead, so a file Windows refused a
+    // moment earlier cannot be lost to the save that follows.
+    if path.exists() && std::fs::read(&path).is_err() {
+        let _ = std::fs::write(prefs_dir.join("settings.new"), &text);
         return;
     }
-    let _ = std::fs::rename(&temp, &path);
+    if std::fs::create_dir_all(prefs_dir).is_err() || std::fs::create_dir_all(local_dir).is_err() {
+        return;
+    }
+    keep_backup(local_dir, &path);
+    if !write_atomic(&path, &text) {
+        return;
+    }
+    write_atomic(&local_dir.join(PLACEMENT), &render_placement(settings));
     note(&format!("save {}", path.display()), &text);
+}
+
+/// Write beside the file and rename, so a failed or partial write cannot leave
+/// the user with no pins and no tabs.
+fn write_atomic(path: &Path, text: &str) -> bool {
+    let temp = path.with_extension("tmp");
+    if std::fs::write(&temp, text).is_err() {
+        return false;
+    }
+    std::fs::rename(&temp, path).is_ok()
+}
+
+/// Keep the preferences that are about to be replaced: `settings.bak` is the
+/// copy from before the last write, and `settings.<version>.bak` the one from
+/// before this version first wrote. Both live on this PC rather than roaming,
+/// and nothing ever deletes them, so a release that reads an older profile
+/// differently cannot cost the user their tabs and pins.
+fn keep_backup(local_dir: &Path, path: &Path) {
+    if !path.is_file() {
+        return;
+    }
+    let _ = std::fs::copy(path, local_dir.join("settings.bak"));
+    let before = local_dir.join(format!("settings.{}.bak", env!("CARGO_PKG_VERSION")));
+    if !before.exists() {
+        let _ = std::fs::copy(path, &before);
+    }
 }
 
 /// Tab names travel inside one settings line, so control characters become
@@ -699,18 +799,22 @@ fn parse(text: &str) -> Settings {
     settings
 }
 
+/// The whole profile in one text, so the round-trip tests cover both files at
+/// once; a save writes the two halves to their own folders.
+#[cfg(test)]
 fn render(settings: &Settings) -> String {
+    let mut out = render_preferences(settings);
+    out.push_str(&render_placement(settings));
+    out
+}
+
+/// The settings that follow the user between machines.
+fn render_preferences(settings: &Settings) -> String {
     let mut out = String::new();
     out.push_str(&format!("view={}\n", settings.view.as_str()));
     out.push_str(&format!(
         "pins_expanded={}\n",
         if settings.pins_expanded { 1 } else { 0 }
-    ));
-    out.push_str(&format!("anchor={}\n", settings.anchor.as_str()));
-    out.push_str(&format!("monitor={}\n", settings.monitor.as_str()));
-    out.push_str(&format!(
-        "size={:.0}x{:.0}\n",
-        settings.width, settings.height
     ));
     out.push_str(&format!("theme={}\n", settings.theme.as_str()));
     out.push_str(&format!(
@@ -752,6 +856,19 @@ fn render(settings: &Settings) -> String {
         }
     }
     out
+}
+
+/// The settings that only mean something on this PC: where the panel sits and
+/// which display it opens on. They are kept in the local data folder, so a
+/// roamed profile cannot drag one machine's arrangement onto another.
+fn render_placement(settings: &Settings) -> String {
+    format!(
+        "anchor={}\nmonitor={}\nsize={:.0}x{:.0}\n",
+        settings.anchor.as_str(),
+        settings.monitor.as_str(),
+        settings.width,
+        settings.height
+    )
 }
 
 #[cfg(test)]
@@ -1052,11 +1169,12 @@ mod tests {
     }
 
     #[test]
-    fn saving_writes_where_init_points_the_file() {
-        // The one test that names a folder of its own; every other test leaves
-        // the file unwritten, which is what keeps a test run off the profile.
-        let dir = std::env::temp_dir().join(format!("rostod-settings-{}", std::process::id()));
-        init(dir.clone());
+    fn saving_writes_where_init_points_the_files() {
+        // The one test that names folders of its own; every other test leaves
+        // the files unwritten, which is what keeps a test run off a profile.
+        let prefs = std::env::temp_dir().join(format!("rostod-settings-{}", std::process::id()));
+        let local = prefs.join("local");
+        init(prefs.clone(), local.clone());
         let settings = Settings {
             width: 900.0,
             height: 650.0,
@@ -1065,10 +1183,148 @@ mod tests {
 
         save(&settings);
 
-        let text = std::fs::read_to_string(dir.join("settings")).expect("a written settings file");
-        let restored = parse(&text);
+        let text = std::fs::read_to_string(prefs.join("settings")).expect("a written profile");
+        let placed = std::fs::read_to_string(local.join("placement")).expect("a placed panel");
+        // Placement is not part of the roamed profile.
+        assert!(!text.contains("size=") && !text.contains("anchor="));
+        let restored = parse(&format!("{text}{placed}"));
         assert_eq!((restored.width, restored.height), (900.0, 650.0));
+        let _ = std::fs::remove_dir_all(&prefs);
+    }
+
+    #[test]
+    fn a_save_keeps_the_profile_it_replaces() {
+        let prefs = scratch("backup");
+        let local = scratch("backup-local");
+        let path = prefs.join("settings");
+        std::fs::write(&path, "tab=Keep\tcode\n").unwrap();
+        let settings = Settings {
+            view: ViewMode::NameList,
+            ..Settings::default()
+        };
+
+        save_to(&prefs, &local, &settings);
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(parse(&saved).view, ViewMode::NameList);
+        assert_eq!(
+            std::fs::read_to_string(local.join("settings.bak")).unwrap(),
+            "tab=Keep\tcode\n"
+        );
+        // Placement went to the machine-only file, not the roamed profile.
+        assert!(!saved.contains("anchor=") && !saved.contains("size="));
+        assert!(local.join("placement").is_file());
+        let _ = std::fs::remove_dir_all(&prefs);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn the_first_save_of_a_version_keeps_the_profile_from_before_it() {
+        let prefs = scratch("version-backup");
+        let local = scratch("version-backup-local");
+        let path = prefs.join("settings");
+        let before = local.join(format!("settings.{}.bak", env!("CARGO_PKG_VERSION")));
+        std::fs::write(&path, "tab=Older\tcode\n").unwrap();
+
+        save_to(&prefs, &local, &Settings::default());
+        assert_eq!(
+            std::fs::read_to_string(&before).unwrap(),
+            "tab=Older\tcode\n"
+        );
+
+        // Later saves of this version leave that copy alone, so the profile
+        // from the release before this one stays recoverable.
+        std::fs::write(&path, "tab=Newer\tcode\n").unwrap();
+        save_to(&prefs, &local, &Settings::default());
+        assert_eq!(
+            std::fs::read_to_string(&before).unwrap(),
+            "tab=Older\tcode\n"
+        );
+        let _ = std::fs::remove_dir_all(&prefs);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn a_profile_it_cannot_read_is_left_alone() {
+        let prefs = scratch("unreadable");
+        let local = scratch("unreadable-local");
+        // A folder where the file should be: present, but unreadable as a file.
+        let path = prefs.join("settings");
+        std::fs::create_dir_all(&path).unwrap();
+        let settings = Settings {
+            view: ViewMode::NameList,
+            ..Settings::default()
+        };
+
+        save_to(&prefs, &local, &settings);
+
+        assert!(path.is_dir());
+        assert_eq!(
+            parse(&std::fs::read_to_string(prefs.join("settings.new")).unwrap()).view,
+            ViewMode::NameList
+        );
+        let _ = std::fs::remove_dir_all(&prefs);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn a_missing_profile_is_told_apart_from_one_that_cannot_be_read() {
+        let dir = scratch("load");
+        let placement = dir.join("placement");
+        assert!(matches!(
+            load_from(&dir.join("settings"), &placement),
+            Loaded::Missing
+        ));
+
+        std::fs::create_dir_all(dir.join("settings")).unwrap();
+        assert!(matches!(
+            load_from(&dir.join("settings"), &placement),
+            Loaded::Unreadable(_)
+        ));
+
+        std::fs::write(dir.join("profile"), "tab=Dev\tcode\n").unwrap();
+        assert!(matches!(
+            load_from(&dir.join("profile"), &placement),
+            Loaded::Read(_)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn placement_moves_out_of_the_roamed_profile_on_the_next_save() {
+        let prefs = scratch("roamed");
+        let local = scratch("roamed-local");
+        // A profile written before placement had a file of its own still holds
+        // the lines; they apply, then the save moves them.
+        std::fs::write(
+            prefs.join("settings"),
+            "anchor=right\nmonitor=cursor\nsize=900x700\n",
+        )
+        .unwrap();
+
+        let Loaded::Read(settings) = load_from(&prefs.join("settings"), &local.join("placement"))
+        else {
+            panic!("a readable profile");
+        };
+        assert_eq!(settings.anchor, Anchor::Right);
+        assert_eq!(settings.monitor, MonitorChoice::Cursor);
+
+        save_to(&prefs, &local, &settings);
+
+        let roamed = std::fs::read_to_string(prefs.join("settings")).unwrap();
+        assert!(!roamed.contains("anchor=") && !roamed.contains("size="));
+        let placed = std::fs::read_to_string(local.join("placement")).unwrap();
+        assert!(placed.contains("anchor=right"));
+        assert!(placed.contains("size=900x700"));
+        let _ = std::fs::remove_dir_all(&prefs);
+        let _ = std::fs::remove_dir_all(&local);
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rostod-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
