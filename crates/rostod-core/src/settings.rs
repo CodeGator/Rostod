@@ -201,12 +201,51 @@ pub struct HiddenApp {
     pub name: String,
 }
 
+/// How large a tab draws its tiles. Medium is the size tabs have always had,
+/// so a profile written before sizes existed reads back unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TabSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl TabSize {
+    pub fn label(self) -> &'static str {
+        match self {
+            TabSize::Small => "Small",
+            TabSize::Medium => "Medium",
+            TabSize::Large => "Large",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            TabSize::Small => "small",
+            TabSize::Medium => "medium",
+            TabSize::Large => "large",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "small" => Some(TabSize::Small),
+            "medium" => Some(TabSize::Medium),
+            "large" => Some(TabSize::Large),
+            _ => None,
+        }
+    }
+}
+
 /// A named page of apps, shown beside Start in its own tab.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Tab {
     pub name: String,
-    /// App keys, in the order they were added.
+    /// App keys, in the order the page shows them.
     pub apps: Vec<String>,
+    /// How large this page's tiles are drawn.
+    pub size: TabSize,
 }
 
 #[derive(Clone, Debug)]
@@ -551,6 +590,8 @@ pub fn clean_tab_name(name: &str) -> String {
 
 fn parse(text: &str) -> Settings {
     let mut settings = Settings::default();
+    // Sizes name their tab, so they apply once every tab has been read.
+    let mut tab_sizes: Vec<(String, TabSize)> = Vec::new();
 
     for line in text.lines() {
         let line = line.trim_end();
@@ -611,7 +652,14 @@ fn parse(text: &str) -> Settings {
                         .filter(|key| !key.is_empty())
                         .map(|key| key.to_string())
                         .collect(),
+                    size: TabSize::default(),
                 });
+            }
+        } else if let Some(value) = line.strip_prefix("tabsize=") {
+            if let Some((name, size)) = value.split_once('\t') {
+                if let Some(size) = TabSize::parse(size) {
+                    tab_sizes.push((name.trim().to_string(), size));
+                }
             }
         } else if let Some(value) = line.strip_prefix("hidden=") {
             let (key, name) = value.split_once('\t').unwrap_or((value, value));
@@ -634,6 +682,13 @@ fn parse(text: &str) -> Settings {
                     apps,
                 });
             }
+        }
+    }
+
+    // A tab written before sizes existed has no line and keeps Medium.
+    for (name, size) in tab_sizes {
+        if let Some(tab) = settings.tabs.iter_mut().find(|tab| tab.name == name) {
+            tab.size = size;
         }
     }
 
@@ -673,6 +728,13 @@ fn render(settings: &Settings) -> String {
             clean_tab_name(&tab.name),
             tab.apps.join("\t")
         ));
+        // A separate line, so a build that predates sizes still reads the
+        // tab's apps instead of taking a size token for an app key.
+        out.push_str(&format!(
+            "tabsize={}\t{}\n",
+            clean_tab_name(&tab.name),
+            tab.size.as_str()
+        ));
     }
     for gone in &settings.hidden {
         out.push_str(&format!(
@@ -702,13 +764,47 @@ mod tests {
         settings.tabs.push(Tab {
             name: "Dev".to_string(),
             apps: vec!["code".to_string(), "git".to_string()],
+            size: TabSize::Large,
         });
         settings.tabs.push(Tab {
             name: "Empty".to_string(),
             apps: Vec::new(),
+            size: TabSize::Medium,
         });
         let restored = parse(&render(&settings));
         assert_eq!(restored.tabs, settings.tabs);
+    }
+
+    #[test]
+    fn a_tab_size_applies_to_the_tab_that_names_it() {
+        let mut settings = Settings::default();
+        for (name, size) in [("Dev", TabSize::Small), ("Games", TabSize::Medium)] {
+            settings.tabs.push(Tab {
+                name: name.to_string(),
+                apps: Vec::new(),
+                size,
+            });
+        }
+
+        let restored = parse(&render(&settings));
+
+        assert_eq!(restored.tabs[0].size, TabSize::Small);
+        assert_eq!(restored.tabs[1].size, TabSize::Medium);
+    }
+
+    #[test]
+    fn a_tab_without_a_size_line_stays_medium() {
+        let restored = parse("tab=Dev\tcode\n");
+
+        assert_eq!(restored.tabs[0].size, TabSize::Medium);
+        assert_eq!(restored.tabs[0].apps, vec!["code".to_string()]);
+    }
+
+    #[test]
+    fn an_unreadable_size_keeps_the_default() {
+        let restored = parse("tab=Dev\tcode\ntabsize=Dev\thuge\n");
+
+        assert_eq!(restored.tabs[0].size, TabSize::Medium);
     }
 
     #[test]
@@ -717,6 +813,7 @@ mod tests {
         settings.tabs.push(Tab {
             name: "Bad\tName\npin=evil".to_string(),
             apps: Vec::new(),
+            size: TabSize::Medium,
         });
         let restored = parse(&render(&settings));
         assert_eq!(restored.tabs.len(), 1);
@@ -752,6 +849,7 @@ mod tests {
         settings.tabs.push(Tab {
             name: "Dev".to_string(),
             apps: vec!["code".to_string(), "git".to_string()],
+            size: TabSize::Medium,
         });
 
         assert!(settings.hide_app("code", "Code"));
@@ -796,6 +894,7 @@ mod tests {
             settings.tabs.push(Tab {
                 name: name.to_string(),
                 apps: Vec::new(),
+                size: TabSize::Medium,
             });
         }
         assert!(settings.tab_add_app(0, "code"));

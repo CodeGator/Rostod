@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use eframe::egui;
 
-use rostod_core::settings::{self, Settings, Tab};
+use rostod_core::settings::{self, Settings, Tab, TabSize};
 
 /// Which tab is showing and what the strip has open.
 pub struct TabView {
@@ -27,6 +27,9 @@ pub struct TabView {
     pub drag_hover: Option<usize>,
     /// The tab being dragged along the strip to change its place.
     pub moving: Option<usize>,
+    /// A tile being dragged inside a tab: the tab, and the app's place in
+    /// that tab's stored list.
+    pub moving_app: Option<(usize, usize)>,
 }
 
 impl Default for TabView {
@@ -40,6 +43,7 @@ impl Default for TabView {
             drag: None,
             drag_hover: None,
             moving: None,
+            moving_app: None,
         }
     }
 }
@@ -97,6 +101,7 @@ impl TabView {
                 settings.tabs.push(Tab {
                     name: candidate,
                     apps: Vec::new(),
+                    size: TabSize::default(),
                 });
                 self.active = Some(settings.tabs.len() - 1);
             }
@@ -146,6 +151,42 @@ impl TabView {
         true
     }
 
+    /// Move one app within its tab: the stored list is the page's order, so a
+    /// splice is the whole operation. Returns true when the order changed.
+    pub fn move_app(
+        &mut self,
+        settings: &mut Settings,
+        tab: usize,
+        from: usize,
+        to: usize,
+    ) -> bool {
+        let Some(page) = settings.tabs.get_mut(tab) else {
+            return false;
+        };
+        let count = page.apps.len();
+        if from >= count || to >= count || from == to {
+            return false;
+        }
+        let key = page.apps.remove(from);
+        page.apps.insert(to, key);
+        self.moving_app = None;
+        settings::save(settings);
+        true
+    }
+
+    /// Choose how large a tab draws its tiles. Returns true when it changed.
+    pub fn set_tab_size(&mut self, settings: &mut Settings, tab: usize, size: TabSize) -> bool {
+        let Some(page) = settings.tabs.get_mut(tab) else {
+            return false;
+        };
+        if page.size == size {
+            return false;
+        }
+        page.size = size;
+        settings::save(settings);
+        true
+    }
+
     /// Drop an app on a tab. Returns true when the app was not already there.
     pub fn add_app(&mut self, settings: &mut Settings, index: usize, key: &str) -> bool {
         let added = settings.tab_add_app(index, key);
@@ -163,6 +204,7 @@ impl TabView {
         self.drag = None;
         self.drag_hover = None;
         self.moving = None;
+        self.moving_app = None;
     }
 }
 
@@ -176,6 +218,7 @@ mod tests {
             settings.tabs.push(Tab {
                 name: name.to_string(),
                 apps: apps.iter().map(|app| app.to_string()).collect(),
+                size: TabSize::Medium,
             });
         }
         settings
@@ -308,6 +351,48 @@ mod tests {
         assert!(!view.move_tab(&mut settings, 1, 1));
         assert!(!view.move_tab(&mut settings, 0, 5));
         assert_eq!(settings.tabs.len(), 2);
+    }
+
+    #[test]
+    fn moving_an_app_within_a_tab_reorders_the_page() {
+        let mut settings = settings_with(&[("Dev", &["code", "git", "vim"])]);
+        let mut view = TabView {
+            moving_app: Some((0, 1)),
+            ..TabView::default()
+        };
+
+        assert!(view.move_app(&mut settings, 0, 0, 2));
+
+        assert_eq!(
+            settings.tabs[0].apps,
+            vec!["git".to_string(), "vim".to_string(), "code".to_string()]
+        );
+        assert!(view.moving_app.is_none());
+    }
+
+    #[test]
+    fn moving_an_app_onto_itself_or_past_the_end_does_nothing() {
+        let mut settings = settings_with(&[("Dev", &["code", "git"])]);
+        let mut view = TabView::default();
+
+        assert!(!view.move_app(&mut settings, 0, 1, 1));
+        assert!(!view.move_app(&mut settings, 0, 0, 5));
+        assert!(!view.move_app(&mut settings, 4, 0, 1));
+        assert_eq!(
+            settings.tabs[0].apps,
+            vec!["code".to_string(), "git".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_tab_size_changes_once_and_stays_changed() {
+        let mut settings = settings_with(&[("Dev", &[])]);
+        let mut view = TabView::default();
+
+        assert!(view.set_tab_size(&mut settings, 0, TabSize::Large));
+        assert_eq!(settings.tabs[0].size, TabSize::Large);
+        assert!(!view.set_tab_size(&mut settings, 0, TabSize::Large));
+        assert!(!view.set_tab_size(&mut settings, 9, TabSize::Small));
     }
 
     #[test]

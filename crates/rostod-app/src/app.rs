@@ -27,7 +27,7 @@ use rostod_core::plan::{
     DropTarget, Header, Item, PinCell, Plan, Row, CARD_H, GAP, INDENT, LIST_H, PIN_COLS, PIN_GAP,
     PIN_GUTTER, PIN_H, PIN_ROWS,
 };
-use rostod_core::settings::{self, Anchor, MonitorChoice, Pin, Settings, ViewMode};
+use rostod_core::settings::{self, Anchor, MonitorChoice, Pin, Settings, TabSize, ViewMode};
 use rostod_windows::context;
 use rostod_windows::hotkey::{hotkey_from_text, pretty_hotkey, register_hotkey};
 use rostod_windows::icons;
@@ -520,6 +520,7 @@ impl RostodApp {
             self.tabs.editor = None;
             self.tabs.drag = None;
             self.tabs.drag_hover = None;
+            self.tabs.moving_app = None;
             self.focus_search = true;
             self.show_grace = Instant::now() + Duration::from_millis(600);
             // Look for newly installed apps straight away, not after a tick.
@@ -1571,15 +1572,26 @@ impl RostodApp {
             return;
         };
         let title = tab.name.clone();
+        let size = tab.size;
+        let shape = TileShape::for_size(size);
         let keys = tab.apps.clone();
-        // Uninstalled keys stay in the settings; only live apps are counted.
-        let indices: Vec<usize> = keys
+        // Uninstalled keys stay in the settings; only live apps are shown. Each
+        // pair keeps the app's index and its place in the stored list, so a
+        // drag can rewrite the order the settings hold.
+        let members: Vec<(usize, usize)> = keys
             .iter()
-            .filter_map(|key| self.apps.iter().position(|app| &app.key == key))
+            .enumerate()
+            .filter_map(|(stored, key)| {
+                self.apps
+                    .iter()
+                    .position(|app| &app.key == key)
+                    .map(|index| (index, stored))
+            })
             .collect();
         let strong = FontFamily::Name("strong".into());
 
         let mut open_picker: Option<egui::Pos2> = None;
+        let mut new_size: Option<TabSize> = None;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(title)
@@ -1601,7 +1613,21 @@ impl RostodApp {
                     }
                 }
                 ui.add_space(12.0);
-                let count = indices.len();
+                // Icon size for this tab alone, the three steps Start had.
+                let mut picked = size;
+                egui::ComboBox::from_id_salt(("tab_size", index))
+                    .selected_text(format!("Icons: {}", size.label()))
+                    .width(104.0)
+                    .show_ui(ui, |ui| {
+                        for choice in [TabSize::Small, TabSize::Medium, TabSize::Large] {
+                            ui.selectable_value(&mut picked, choice, choice.label());
+                        }
+                    });
+                if picked != size {
+                    new_size = Some(picked);
+                }
+                ui.add_space(12.0);
+                let count = members.len();
                 ui.label(
                     RichText::new(if count == 1 {
                         "1 app".to_string()
@@ -1618,19 +1644,27 @@ impl RostodApp {
             self.tabs.picker_query.clear();
             self.tabs.picker_opened = Instant::now();
         }
+        if let Some(size) = new_size {
+            self.tabs.set_tab_size(&mut self.settings, index, size);
+        }
         ui.add_space(10.0);
 
         let mut launch: Option<usize> = None;
         let mut command: Option<(usize, AppCommand)> = None;
+        let mut move_from: Option<usize> = None;
+        let mut move_to: Option<usize> = None;
+        let moving = self.tabs.moving_app;
+        let released = ui.input(|input| input.pointer.any_released());
         let scroll_height = (ui.available_height() - footer_h).max(80.0);
-        let cols = 3;
 
         egui::ScrollArea::vertical()
             .id_salt("rostod_tab_page")
             .max_height(scroll_height)
             .auto_shrink([false, false])
+            // Carrying a tile reorders it; it must not pan the page.
+            .drag_to_scroll(false)
             .show(ui, |ui| {
-                if indices.is_empty() {
+                if members.is_empty() {
                     ui.add_space(28.0);
                     ui.label(
                         RichText::new(
@@ -1642,17 +1676,42 @@ impl RostodApp {
                     return;
                 }
                 ui.spacing_mut().item_spacing = Vec2::new(GAP, GAP);
+                let cols = shape.columns;
                 let content_width = ui.available_width();
                 let width = ((content_width - GAP * (cols as f32 - 1.0)) / cols as f32 - 1.0)
-                    .max(80.0);
-                for chunk in indices.chunks(cols) {
+                    .max(60.0);
+                for chunk in members.chunks(cols) {
                     ui.horizontal(|ui| {
-                        for &index in chunk {
-                            let app = &self.apps[index];
+                        for &(app_index, stored) in chunk {
+                            let app = &self.apps[app_index];
                             let icon = self.icons.get(&app.key).cloned();
-                            let response = tab_tile(ui, theme, app, icon.as_ref(), width);
+                            let response =
+                                tab_tile(ui, theme, app, icon.as_ref(), width, &shape);
+                            if moving.is_none() && response.drag_started() {
+                                move_from = Some(stored);
+                            }
+                            let carried = moving == Some((index, stored))
+                                || move_from == Some(stored);
+                            if carried {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    Rounding::same(8.0),
+                                    Stroke::new(1.5_f32, theme.accent),
+                                );
+                            } else if moving.is_some() && response.contains_pointer() {
+                                // Outline the place the tile would take.
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    Rounding::same(8.0),
+                                    Stroke::new(1.0_f32, theme.accent.gamma_multiply(0.55)),
+                                );
+                                if released {
+                                    move_to = Some(stored);
+                                }
+                            }
                             if response.clicked() {
-                                launch = Some(index);
+                                launch = Some(app_index);
                             }
                             let pinned = self.settings.is_pinned(&app.key);
                             let can_remove = self.uninstallable_keys.contains(&app.key);
@@ -1666,13 +1725,27 @@ impl RostodApp {
                                     &self.settings.tabs,
                                     true,
                                 ) {
-                                    command = Some((index, choice));
+                                    command = Some((app_index, choice));
                                 }
                             });
                         }
                     });
                 }
             });
+
+        if let Some(stored) = move_from {
+            self.tabs.moving_app = Some((index, stored));
+        }
+        if let (Some((from_tab, from)), Some(to)) = (self.tabs.moving_app, move_to) {
+            if from_tab == index {
+                self.tabs.move_app(&mut self.settings, index, from, to);
+            }
+        }
+        self.tabs.moving_app = if released || !ui.input(|input| input.pointer.any_down()) {
+            None
+        } else {
+            self.tabs.moving_app.filter(|(tab, _)| *tab == index)
+        };
 
         if let Some(index) = launch {
             self.pending_launch = Some(self.apps[index].key.clone());
@@ -3425,36 +3498,70 @@ fn tab_pill(
     response
 }
 
-/// A tab's tile: a large icon above the name, in its own card.
+/// A tab page's geometry at one size. Small matches Start's All-apps tiles
+/// (32 px icons), and the larger two step up from there.
+struct TileShape {
+    columns: usize,
+    icon: f32,
+    height: f32,
+}
+
+impl TileShape {
+    fn for_size(size: TabSize) -> Self {
+        match size {
+            TabSize::Small => Self {
+                columns: 6,
+                icon: 32.0,
+                height: 92.0,
+            },
+            TabSize::Medium => Self {
+                columns: 4,
+                icon: 44.0,
+                height: 112.0,
+            },
+            TabSize::Large => Self {
+                columns: 3,
+                icon: 56.0,
+                height: 128.0,
+            },
+        }
+    }
+}
+
+/// A tab's tile: a large icon above the name, in its own card. Draggable, so
+/// the page can be arranged by hand.
 fn tab_tile(
     ui: &mut egui::Ui,
     theme: &Theme,
     app: &AppEntry,
     icon: Option<&egui::TextureHandle>,
     width: f32,
+    shape: &TileShape,
 ) -> egui::Response {
-    let height = 132.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let rounding = Rounding::same(8.0);
-    let fill = if response.hovered() {
-        theme.hover
-    } else {
-        theme.surface
-    };
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, shape.height), Sense::click_and_drag());
+    let rounding = Rounding::same(6.0);
     let painter = ui.painter();
-    painter.rect_filled(rect, rounding, fill);
-    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, theme.border));
+    // Like Start's All apps grid: no card, just a hover wash. A permanent fill
+    // would leave a white box around every icon.
+    if response.hovered() {
+        painter.rect_filled(rect, rounding, theme.hover);
+    }
 
-    let icon_size = 64.0;
+    let lines = wrap_label(&app.name, width, 2);
+    let label_height = 15.0 * lines.len() as f32;
+    let gap = 6.0;
+    let top = rect.center().y - (shape.icon + gap + label_height) * 0.5;
     let icon_rect = Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.top() + 14.0 + icon_size * 0.5),
-        Vec2::splat(icon_size),
+        egui::pos2(rect.center().x, top + shape.icon * 0.5),
+        Vec2::splat(shape.icon),
     );
-    draw_icon(painter, theme, app, icon, icon_rect, icon_size);
+    draw_icon(painter, theme, app, icon, icon_rect, shape.icon);
 
-    for (index, line) in wrap_label(&app.name, width, 2).iter().enumerate() {
+    let first = top + shape.icon + gap + 7.5;
+    for (offset, line) in lines.iter().enumerate() {
         painter.text(
-            egui::pos2(rect.center().x, rect.bottom() - 32.0 + index as f32 * 14.0),
+            egui::pos2(rect.center().x, first + offset as f32 * 15.0),
             Align2::CENTER_CENTER,
             line,
             FontId::proportional(12.0),
