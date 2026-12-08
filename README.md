@@ -32,6 +32,8 @@ the apps for one kind of work can sit together without cluttering Start.
   settings, uninstall it, take it out of Rostod (restorable from Preferences), or add it to a tab.
 - **Make it yours** with Windows light/dark mode, an accent override, a configurable summon
   shortcut, start-at-login and a choice of monitor and edge.
+- **Open it with the mouse**: a docked panel leaves a small handle on its edge while the panel is
+  closed. It can wait for the pointer to come near (the default), stay on screen, or be off.
 - **Stay current**: the app list refreshes as shortcuts change, Windows pins are imported once, and
   a second launch raises the running panel instead of starting another copy.
 

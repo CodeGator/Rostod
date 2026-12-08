@@ -162,6 +162,46 @@ impl Anchor {
     }
 }
 
+/// Whether the docked panel leaves a small handle on its edge, and whether the
+/// handle is always on screen or only while the pointer is near it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Handle {
+    Off,
+    /// Nothing sits on the desktop until the pointer comes to the panel's edge.
+    #[default]
+    Hover,
+    Always,
+}
+
+impl Handle {
+    pub const ALL: [Handle; 3] = [Handle::Off, Handle::Hover, Handle::Always];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Handle::Off => "Off",
+            Handle::Hover => "On hover",
+            Handle::Always => "Always",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Handle::Off => "off",
+            Handle::Hover => "hover",
+            Handle::Always => "always",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "off" => Some(Handle::Off),
+            "hover" => Some(Handle::Hover),
+            "always" => Some(Handle::Always),
+            _ => None,
+        }
+    }
+}
+
 /// Which display the panel opens on.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum MonitorChoice {
@@ -266,6 +306,8 @@ pub struct Settings {
     pub anchor: Anchor,
     /// Which display it opens on.
     pub monitor: MonitorChoice,
+    /// Whether a handle on the docked edge can open the panel.
+    pub handle: Handle,
     /// The panel's size in logical points, as it was last dragged out.
     pub width: f32,
     pub height: f32,
@@ -296,6 +338,7 @@ impl Default for Settings {
             pins_expanded: false,
             anchor: Anchor::Center,
             monitor: MonitorChoice::Primary,
+            handle: Handle::Hover,
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
             theme: ThemeMode::System,
@@ -707,6 +750,10 @@ fn parse(text: &str) -> Settings {
             }
         } else if let Some(value) = line.strip_prefix("monitor=") {
             settings.monitor = MonitorChoice::parse(value);
+        } else if let Some(value) = line.strip_prefix("handle=") {
+            if let Some(mode) = Handle::parse(value) {
+                settings.handle = mode;
+            }
         } else if let Some(value) = line.strip_prefix("size=") {
             // Out-of-range and unreadable sizes keep the default; the panel
             // clamps whatever it reads to its limits when it is placed.
@@ -822,6 +869,7 @@ fn render_preferences(settings: &Settings) -> String {
         settings.accent.as_deref().unwrap_or("system")
     ));
     out.push_str(&format!("hotkey={}\n", settings.hotkey));
+    out.push_str(&format!("handle={}\n", settings.handle.as_str()));
     out.push_str(&format!(
         "pins_imported={}\n",
         if settings.pins_imported { 1 } else { 0 }
@@ -1354,6 +1402,24 @@ mod tests {
         assert_eq!(restored.anchor, Anchor::Center);
         assert_eq!(restored.monitor, MonitorChoice::Primary);
         assert_eq!(restored.pins.len(), 1);
+        // A profile written before the handle existed keeps it out of the way
+        // until the pointer comes to the edge.
+        assert_eq!(restored.handle, Handle::Hover);
+    }
+
+    #[test]
+    fn the_handle_setting_survives_a_save_and_load() {
+        let always = Settings {
+            handle: Handle::Always,
+            ..Settings::default()
+        };
+        assert_eq!(parse(&render(&always)).handle, Handle::Always);
+
+        let off = Settings {
+            handle: Handle::Off,
+            ..Settings::default()
+        };
+        assert_eq!(parse(&render(&off)).handle, Handle::Off);
     }
 
     #[test]

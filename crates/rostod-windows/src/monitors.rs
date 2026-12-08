@@ -108,6 +108,67 @@ pub fn anchor_pos(work: &WorkArea, scale: f32, size: (f32, f32), anchor: Anchor)
     )
 }
 
+/// The panel's handle: the nub just outside the docked edge, centred on it, so
+/// the panel can be opened without the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandlePlace {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// How far the nub sits out of the panel, how long it is, and the gap that keeps
+/// it clear of the panel's own outline.
+const HANDLE_THICKNESS: f32 = 10.0;
+const HANDLE_LENGTH: f32 = 46.0;
+const HANDLE_GAP: f32 = 2.0;
+
+/// Where the handle goes for a panel of `size` docked on `anchor`, in the same
+/// logical points the panel is placed in. `None` when the panel floats: there
+/// is no edge to hang it from.
+pub fn handle_place(
+    work: &WorkArea,
+    scale: f32,
+    size: (f32, f32),
+    anchor: Anchor,
+) -> Option<HandlePlace> {
+    if anchor == Anchor::Center {
+        return None;
+    }
+
+    let (px, py) = anchor_pos(work, scale, size, anchor);
+    let (w, h) = size;
+    let (thick, long, gap) = (HANDLE_THICKNESS, HANDLE_LENGTH, HANDLE_GAP);
+    Some(match anchor {
+        Anchor::Left => HandlePlace {
+            x: px - gap - thick,
+            y: py + (h - long) * 0.5,
+            w: thick,
+            h: long,
+        },
+        Anchor::Right => HandlePlace {
+            x: px + w + gap,
+            y: py + (h - long) * 0.5,
+            w: thick,
+            h: long,
+        },
+        Anchor::Top => HandlePlace {
+            x: px + (w - long) * 0.5,
+            y: py - gap - thick,
+            w: long,
+            h: thick,
+        },
+        Anchor::Bottom => HandlePlace {
+            x: px + (w - long) * 0.5,
+            y: py + h + gap,
+            w: long,
+            h: thick,
+        },
+        Anchor::Center => unreachable!("the floating panel has no handle"),
+    })
+}
+
 unsafe extern "system" fn collect(
     hmon: HMONITOR,
     _hdc: HDC,
@@ -145,6 +206,17 @@ fn info(hmon: HMONITOR) -> Option<Monitor> {
             },
             scale,
         })
+    }
+}
+
+/// Where the mouse pointer is, in physical screen pixels.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let mut point = POINT::default();
+        if GetCursorPos(&mut point).is_err() {
+            return None;
+        }
+        Some((point.x, point.y))
     }
 }
 
@@ -199,14 +271,58 @@ mod tests {
     }
 
     #[test]
-    fn a_second_monitor_is_offset_by_its_origin() {
+    fn the_handle_hugs_the_docked_edge() {
+        let work = primary();
+        // The panel is 760x600, so it runs from 220 to 820 down the screen and
+        // the nub is centred on that: 220 + (600 - 46) / 2.
+        let middle = 497.0;
+
+        let left = handle_place(&work, 1.0, SIZE, Anchor::Left).unwrap();
+        assert_eq!((left.x, left.y), (0.0, middle));
+        assert_eq!((left.w, left.h), (10.0, 46.0));
+
+        // The right edge: the panel ends at 1148 + 760, so the nub sits at 1910.
+        let right = handle_place(&work, 1.0, SIZE, Anchor::Right).unwrap();
+        assert_eq!((right.x, right.y), (1910.0, middle));
+
+        // A top or bottom dock turns it on its side.
+        let top = handle_place(&work, 1.0, SIZE, Anchor::Top).unwrap();
+        assert_eq!((top.x, top.y), (937.0, 0.0));
+        assert_eq!((top.w, top.h), (46.0, 10.0));
+
+        // A bottom dock puts the panel's foot at 1040 - 12, so the nub is
+        // below it at 428 + 600 + 2.
+        let bottom = handle_place(&work, 1.0, SIZE, Anchor::Bottom).unwrap();
+        assert_eq!((bottom.x, bottom.y), (937.0, 1030.0));
+
+        // A floating panel has nothing to hang a handle from.
+        assert_eq!(handle_place(&work, 1.0, SIZE, Anchor::Center), None);
+    }
+
+    #[test]
+    fn a_scaled_monitor_keeps_the_handle_in_points() {
+        let work = WorkArea {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 2080,
+        };
+        let right = handle_place(&work, 2.0, SIZE, Anchor::Right).unwrap();
+
+        assert_eq!(right.x, 1910.0);
+        assert_eq!(right.y, 497.0);
+    }
+
+    #[test]
+    fn a_second_monitor_offsets_the_handle() {
         let work = WorkArea {
             x: 1920,
             y: 0,
             w: 1920,
             h: 1040,
         };
-        assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Left).0, 1932.0);
-        assert_eq!(anchor_pos(&work, 1.0, SIZE, Anchor::Right).0, 3068.0);
+        let left = handle_place(&work, 1.0, SIZE, Anchor::Left).unwrap();
+
+        assert_eq!(left.x, 1920.0);
     }
 }

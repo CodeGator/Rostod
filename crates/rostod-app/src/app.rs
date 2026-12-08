@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -27,7 +27,9 @@ use rostod_core::plan::{
     DropTarget, Header, Item, PinCell, Plan, Row, CARD_H, GAP, INDENT, LIST_H, PIN_COLS, PIN_GAP,
     PIN_GUTTER, PIN_H, PIN_ROWS,
 };
-use rostod_core::settings::{self, Anchor, MonitorChoice, Pin, Settings, TabSize, ViewMode};
+use rostod_core::settings::{
+    self, Anchor, Handle, MonitorChoice, Pin, Settings, TabSize, ViewMode,
+};
 use rostod_windows::context;
 use rostod_windows::hotkey::{hotkey_from_text, pretty_hotkey, register_hotkey};
 use rostod_windows::icons;
@@ -45,6 +47,13 @@ pub const MIN_W: f32 = 520.0;
 pub const MIN_H: f32 = 400.0;
 pub const MAX_W: f32 = 1200.0;
 pub const MAX_H: f32 = 1000.0;
+
+/// Room around the handle's nub inside its own window, so the pointer can find
+/// it before it has slid out.
+const HANDLE_PAD: f32 = 3.0;
+
+/// The handle keeps a window of its own; this is the name it is known by.
+const HANDLE_WINDOW: &str = "rostod_handle";
 
 /// The panel's opening size: the one it was last left at, kept inside its
 /// limits. A monitor too small to show it clamps it again when it is placed.
@@ -202,9 +211,29 @@ pub struct RostodApp {
     monitors: Vec<monitors::Monitor>,
     /// Re-place once a move has settled: the DPI can change in flight.
     reposition_at: Option<Instant>,
+    /// Whether the panel is off screen, leaving only its handle.
+    hidden: bool,
+    /// What the handle's own window draws, shared with that window's frame.
+    handle_view: Arc<Mutex<HandleView>>,
     /// Tray icon, created on the first update once the event loop is pumping.
     _tray: Option<tray::Tray>,
     tray_tried: bool,
+}
+
+/// What the handle window draws. The panel is off screen while it is up, so its
+/// frame owns the slide animation and the panel only leaves it the geometry.
+struct HandleView {
+    theme: Theme,
+    mode: Handle,
+    anchor: Anchor,
+    /// The nub at full size, in the handle window's own points.
+    nub: Rect,
+    /// How far it has slid out: 0 tucked in, 1 fully out.
+    out: f32,
+    /// Clicking the handle asks for the panel the same way the hotkey does.
+    show: Arc<AtomicBool>,
+    /// The panel's context, woken when the handle is clicked.
+    panel: egui::Context,
 }
 
 impl RostodApp {
@@ -265,6 +294,15 @@ impl RostodApp {
             .collect();
         icons::spawn_loader(cc.egui_ctx.clone(), apps.clone(), icon_tx.clone());
         let hide_requested = Arc::new(AtomicBool::new(false));
+        let handle_view = Arc::new(Mutex::new(HandleView {
+            theme,
+            mode: settings.handle,
+            anchor: settings.anchor,
+            nub: Rect::NOTHING,
+            out: 0.0,
+            show: show_requested.clone(),
+            panel: cc.egui_ctx.clone(),
+        }));
         single::watch_activation_requests(
             show_requested.clone(),
             hide_requested.clone(),
@@ -335,6 +373,10 @@ impl RostodApp {
             show_grace: Instant::now(),
             monitors: monitors::list(),
             reposition_at: None,
+            // A sign-in launch hides the panel in the first update, which is
+            // when its handle takes over.
+            hidden: false,
+            handle_view,
             _tray: None,
             tray_tried: false,
         }
@@ -489,6 +531,7 @@ impl RostodApp {
 
     fn hide(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.hidden = true;
         self.query.clear();
         self.launch_note = None;
         self.selected = 0;
@@ -501,6 +544,9 @@ impl RostodApp {
         self.about_open = false;
         self.tabs.clear();
         self.ever_focused = false;
+        // The panel's window is not repainted while it is hidden, so the handle
+        // has to be put up here rather than waiting for the next frame.
+        self.sync_handle(ctx);
     }
 
     fn pump_hotkey(&mut self, ctx: &egui::Context) {
@@ -510,6 +556,7 @@ impl RostodApp {
         }
         if self.show_requested.swap(false, Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            self.hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             self.query.clear();
             self.launch_note = None;
@@ -745,6 +792,49 @@ impl RostodApp {
         let (x, y) = monitors::anchor_pos(&monitor.work, monitor.scale, size, self.settings.anchor);
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
         self.positioned = true;
+    }
+
+    /// Keep the handle on the panel's docked edge, and on screen only while the
+    /// panel itself is not: it is the mouse's way back in.
+    fn sync_handle(&mut self, ctx: &egui::Context) {
+        let place = monitors::resolve(&self.monitors, &self.settings.monitor).and_then(|monitor| {
+            let size = fit_size((self.settings.width, self.settings.height), &monitor);
+            monitors::handle_place(&monitor.work, monitor.scale, size, self.settings.anchor)
+        });
+        let shown = place.is_some() && self.settings.handle != Handle::Off && self.hidden;
+
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("Rostod handle")
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_always_on_top()
+            // It is a doorbell, not a window: it must never take the keyboard.
+            .with_active(false)
+            .with_visible(shown);
+
+        if let Some(place) = place {
+            let pad = HANDLE_PAD;
+            builder = builder
+                .with_inner_size(Vec2::new(place.w + pad * 2.0, place.h + pad * 2.0))
+                .with_position(egui::pos2(place.x - pad, place.y - pad));
+            if let Ok(mut view) = self.handle_view.lock() {
+                view.theme = self.theme;
+                view.mode = self.settings.handle;
+                view.anchor = self.settings.anchor;
+                view.nub = Rect::from_min_size(egui::pos2(pad, pad), Vec2::new(place.w, place.h));
+            }
+        }
+
+        let id = egui::ViewportId::from_hash_of(HANDLE_WINDOW);
+        let view = self.handle_view.clone();
+        ctx.show_viewport_deferred(id, builder, move |ctx, class| {
+            draw_handle(ctx, class, &view)
+        });
+        // The builder's `visible` only counts as an existing window is made, so
+        // a handle that is already up has to be hidden and shown by command.
+        ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(shown));
     }
 
     /// Remember a size the user dragged out, once the drag has settled.
@@ -2429,6 +2519,7 @@ impl RostodApp {
         let mut close_requested = false;
         let mut inside = Rect::NOTHING;
         let mut anchor = self.settings.anchor;
+        let mut handle_choice = self.settings.handle;
         let mut monitor_choice = self.settings.monitor.clone();
         let monitor_label = match &monitor_choice {
             MonitorChoice::Primary => "Primary display".to_string(),
@@ -2642,6 +2733,33 @@ impl RostodApp {
                                                     });
                                             });
 
+                                            ui.add_space(6.0);
+                                            pref_row(ui, &theme, "Handle", |ui| {
+                                                egui::ComboBox::from_id_salt("rostod_handle")
+                                                    .selected_text(
+                                                        RichText::new(handle_choice.label())
+                                                            .size(12.0),
+                                                    )
+                                                    .width(124.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for option in Handle::ALL {
+                                                            ui.selectable_value(
+                                                                &mut handle_choice,
+                                                                option,
+                                                                option.label(),
+                                                            );
+                                                        }
+                                                    });
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "A small grab handle on the docked edge opens the panel while it is closed. On hover keeps it hidden until the pointer comes near; a floating panel has none.",
+                                                )
+                                                .size(10.5)
+                                                .color(theme.dim),
+                                            );
+
                                             pref_section(ui, &theme, &strong, "Taskbar", false);
                                             pref_row(ui, &theme, "Taskbar icon", |ui| {
                                                 let waiting = self.pin_request.is_some();
@@ -2809,6 +2927,10 @@ impl RostodApp {
             self.place(ctx);
             self.reposition_at = Some(Instant::now() + Duration::from_millis(300));
         }
+        if handle_choice != self.settings.handle {
+            self.settings.handle = handle_choice;
+            settings::save(&self.settings);
+        }
         if theme_mode != self.settings.theme || accent != self.settings.accent {
             self.settings.theme = theme_mode;
             self.settings.accent = accent;
@@ -2967,6 +3089,7 @@ impl eframe::App for RostodApp {
 
         self.handle_keys(ctx, &plan);
         self.draw(ctx, &plan);
+        self.sync_handle(ctx);
 
         if let Some(key) = self.pending_launch.take() {
             // The list may have been rebuilt since the click, so look the app up
@@ -3150,6 +3273,145 @@ fn pinned_tile(
     }
 
     response
+}
+
+/// The handle's own frame: a nub that slides out of the panel's docked edge
+/// when the pointer comes to it, and opens the panel when it is clicked.
+fn draw_handle(ctx: &egui::Context, class: egui::ViewportClass, view: &Arc<Mutex<HandleView>>) {
+    // A backend without windows of its own would draw the handle inside the
+    // panel, where it has no business being.
+    if class == egui::ViewportClass::Embedded {
+        return;
+    }
+    let Ok(mut view) = view.lock() else {
+        return;
+    };
+    let (theme, anchor, nub) = (view.theme, view.anchor, view.nub);
+    if nub == Rect::NOTHING {
+        return;
+    }
+
+    // Entering the window pulls the nub out; leaving tucks it away again. The
+    // pointer is asked for directly, because a window that is never focused can
+    // go without a pointer-leave event and then hover forever.
+    let hovered = ctx.input(|input| input.pointer.hover_pos()).is_some();
+    let hot = pointer_over_window(ctx).unwrap_or(hovered);
+    let goal = if view.mode == Handle::Always || hot {
+        1.0
+    } else {
+        0.0
+    };
+    let step = ctx.input(|input| input.stable_dt).min(0.1) * 9.0;
+    if view.out < goal {
+        view.out = (view.out + step).min(goal);
+    } else if view.out > goal {
+        view.out = (view.out - step).max(goal);
+    }
+    let out = view.out;
+    if (out - goal).abs() > 0.001 {
+        ctx.request_repaint();
+    } else if view.mode == Handle::Hover && out > 0.0 {
+        // Look again shortly while the nub is out, so it goes back in even if
+        // the window never hears that the pointer left it.
+        ctx.request_repaint_after(Duration::from_millis(80));
+    }
+
+    let mut open = false;
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
+        .show(ctx, |ui| {
+            let (_, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if out > 0.01 {
+                let bar = handle_bar(nub, anchor, out);
+                let rounding = handle_rounding(anchor);
+                let fill = if response.hovered() {
+                    theme.accent
+                } else {
+                    theme.panel
+                };
+                ui.painter().rect_filled(bar, rounding, fill);
+                ui.painter()
+                    .rect_stroke(bar, rounding, Stroke::new(1.0_f32, theme.border));
+            }
+            open = response.clicked();
+        });
+
+    if open {
+        view.show.store(true, Ordering::Relaxed);
+        // A hidden panel is not repainted, so it has to be shown directly
+        // before its frames resume, exactly as the hotkey does it.
+        single::raise_primary_window();
+        view.panel.request_repaint();
+    }
+}
+
+/// Whether the mouse pointer is physically inside this window, in the points it
+/// is laid out in. `None` when the window's own geometry is not known yet.
+fn pointer_over_window(ctx: &egui::Context) -> Option<bool> {
+    let (x, y) = monitors::cursor_pos()?;
+    let info = ctx.input(|input| input.viewport().clone());
+    let rect = info.outer_rect?;
+    let scale = info.native_pixels_per_point?;
+    let min = rect.min * scale;
+    let max = rect.max * scale;
+    Some((x as f32) >= min.x && (x as f32) < max.x && (y as f32) >= min.y && (y as f32) < max.y)
+}
+
+/// The part of the nub that is showing: it slides out of the panel's edge, so
+/// the end against the screen edge is the last to appear.
+fn handle_bar(nub: Rect, anchor: Anchor, out: f32) -> Rect {
+    let out = out.clamp(0.0, 1.0);
+    match anchor {
+        Anchor::Left => Rect::from_min_max(
+            egui::pos2(nub.max.x - nub.width() * out, nub.min.y),
+            nub.max,
+        ),
+        Anchor::Right => Rect::from_min_max(
+            nub.min,
+            egui::pos2(nub.min.x + nub.width() * out, nub.max.y),
+        ),
+        Anchor::Top => Rect::from_min_max(
+            egui::pos2(nub.min.x, nub.max.y - nub.height() * out),
+            nub.max,
+        ),
+        Anchor::Bottom => Rect::from_min_max(
+            nub.min,
+            egui::pos2(nub.max.x, nub.min.y + nub.height() * out),
+        ),
+        Anchor::Center => nub,
+    }
+}
+
+/// Rounded on the end that points at the desktop and square where it meets the
+/// panel, so it reads as part of it.
+fn handle_rounding(anchor: Anchor) -> Rounding {
+    let r = 5.0;
+    match anchor {
+        Anchor::Left => Rounding {
+            nw: r,
+            sw: r,
+            ..Rounding::ZERO
+        },
+        Anchor::Right => Rounding {
+            ne: r,
+            se: r,
+            ..Rounding::ZERO
+        },
+        Anchor::Top => Rounding {
+            nw: r,
+            ne: r,
+            ..Rounding::ZERO
+        },
+        Anchor::Bottom => Rounding {
+            sw: r,
+            se: r,
+            ..Rounding::ZERO
+        },
+        Anchor::Center => Rounding::ZERO,
+    }
 }
 
 fn draw_icon(

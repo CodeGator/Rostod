@@ -1,5 +1,30 @@
 # Handoff
 
+## A handle that opens the panel (December 8, 2026)
+
+The panel could only be opened by the summon shortcut or the tray icon, both invisible. A docked
+panel now leaves a handle on its docked edge, and a click on it opens the panel:
+
+- `monitors::handle_place` puts a 10x46 point nub two points outside the panel's docked edge,
+  centred on it, in the same logical points the panel is placed in. A floating (`center`) panel has
+  no edge to hang one from, so it has none.
+- The handle is its own window (`RostodApp::sync_handle`), because the panel's own window is
+  `Visible(false)` while it is hidden and cannot draw anything then. It is frameless, transparent,
+  always on top, out of the taskbar and never active, and it is shown only while the panel is off
+  screen.
+- Its own frame owns the slide animation (`draw_handle`): the nub grows out of the panel's edge
+  over about 110 ms while the pointer is over the window, and tucks away when the pointer leaves.
+  A click sets `show_requested` and calls `single::raise_primary_window`, the path the hotkey takes.
+- Retraction asks for the pointer directly (`monitors::cursor_pos`) instead of trusting a
+  pointer-leave event, and re-checks every 80 ms while the nub is out: a window that is never
+  focused can go without that event, and then the nub stayed out after the pointer had left.
+- `handle=off|hover|always` is a roamed preference, defaulting to `hover`: nothing sits on the
+  desktop until the pointer comes near. Preferences -> Placement -> Handle sets it.
+
+Left open: in `hover` the invisible nub window (16x52 points) is still there and swallows clicks
+on that spot — a click there opens the panel rather than reaching the app underneath. `always`
+keeps the nub on screen instead, and `off` removes the window altogether.
+
 ## Roaming and local data split (December 8, 2026)
 
 `anchor=`, `monitor=` and `size=` only mean something on the machine that wrote them, and the
