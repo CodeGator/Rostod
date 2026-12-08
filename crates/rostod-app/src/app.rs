@@ -2944,7 +2944,7 @@ impl RostodApp {
             if let Err(error) = startup::set(self.start_at_login) {
                 self.start_at_login = startup::current();
                 self.startup_note = Some(format!(
-                    "Windows would not change the sign-in entry ({error})."
+                    "Rostod could not change the sign-in entry: {error}"
                 ));
             }
         }

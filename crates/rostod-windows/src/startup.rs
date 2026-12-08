@@ -31,6 +31,17 @@ pub fn current() -> bool {
 
 /// Add or remove the sign-in entry for the running copy of Rostod.
 pub fn set(on: bool) -> std::io::Result<()> {
+    // A build made from a `target` folder is a development binary, and a debug
+    // one is a console binary: an entry pointing at it opens that console at
+    // every sign-in, and the tray keeps it open for the whole session. Only a
+    // build the user actually runs belongs in the Run key.
+    if on && crate::paths::development_copy() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this build runs from a target folder and would open a console window at sign-in; \
+             use the installed or portable copy",
+        ));
+    }
     let run =
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)?;
     if on {
@@ -41,6 +52,36 @@ pub fn set(on: bool) -> std::io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Remove a sign-in entry that names some other executable.
+///
+/// The entry always names the copy that wrote it, so one naming anything else
+/// is dead: an install that moved, a portable copy that was deleted, or a
+/// development build that wrote it before it was kept out of the key. Windows
+/// would launch that other exe at every sign-in — and a console window with it,
+/// if it is a debug build — so the copy the user runs clears it. A development
+/// build leaves the key alone, exactly as it never writes it.
+pub fn forget_stale() {
+    if crate::paths::development_copy() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if !stale(command().as_deref(), &exe) {
+        return;
+    }
+    if let Ok(run) =
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)
+    {
+        let _ = run.delete_value(VALUE);
+    }
+}
+
+/// Whether the entry exists but names another executable than this copy.
+fn stale(command: Option<&str>, exe: &Path) -> bool {
+    command.is_some_and(|command| !points_at(command, exe))
 }
 
 /// The executable named first on a command line.
@@ -75,6 +116,21 @@ mod tests {
             exe
         ));
         assert!(!points_at("\"C:\\Elsewhere\\rostod.exe\" --startup", exe));
+    }
+
+    #[test]
+    fn an_entry_for_another_copy_is_stale() {
+        let exe = Path::new(r"C:\Program Files\Rostod\rostod.exe");
+        assert!(!stale(None, exe));
+        assert!(!stale(
+            Some("\"C:\\Program Files\\Rostod\\rostod.exe\" --startup"),
+            exe
+        ));
+        // What a development build used to leave behind: a console binary.
+        assert!(stale(
+            Some(r#""D:\Rostod\target\debug\rostod.exe" --startup"#),
+            exe
+        ));
     }
 
     #[test]

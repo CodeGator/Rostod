@@ -80,6 +80,10 @@ fn main() -> eframe::Result<()> {
         }
     };
 
+    // A sign-in entry left by another copy — an install that moved, or a
+    // development build, whose console would open at every login — is cleared.
+    startup::forget_stale();
+
     // Started by the sign-in entry: wait in the tray rather than showing.
     let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
 

@@ -1,5 +1,29 @@
 # Handoff
 
+## The console window at sign-in (December 8, 2026)
+
+Report: after signing in to Windows, Rostod left an open console window on the desktop.
+
+What the evidence showed:
+
+- The console belongs to Rostod's own process, not to anything it starts: a release build is
+  GUI-subsystem (the 0.3.0 check), so only a debug build carries a console, and the tray keeps the
+  process — and its console — alive for the whole session.
+- `startup::set` wrote the **running** executable into the per-user Run key whenever "Launch at
+  sign-in" was ticked, from any build. One development run (`target\debug\rostod.exe`) therefore
+  put a console binary at sign-in, and Windows started it at every login.
+- Nothing removed that entry: `startup::current()` compared it with the installed exe, found the
+  two different, and reported false, so Preferences showed the setting unticked and gave the user
+  no way to clear the entry that was already there.
+
+Fix:
+
+- `startup::set` refuses to write the Run key from a build that came out of a `target` folder and
+  says why in Preferences, so a development run cannot put a console binary at sign-in.
+- `startup::forget_stale`, called once at startup, deletes an entry naming another executable, so
+  the installed or portable copy clears a leftover development entry on its next run. Development
+  builds leave the key alone, exactly as they never write it.
+
 ## A handle that opens the panel (December 8, 2026)
 
 The panel could only be opened by the summon shortcut or the tray icon, both invisible. A docked
