@@ -1739,17 +1739,6 @@ impl RostodApp {
                 if picked != size {
                     new_size = Some(picked);
                 }
-                ui.add_space(12.0);
-                let count = members.len();
-                ui.label(
-                    RichText::new(if count == 1 {
-                        "1 app".to_string()
-                    } else {
-                        format!("{count} apps")
-                    })
-                    .size(11.0)
-                    .color(theme.dim),
-                );
             });
         });
         if let Some(anchor) = open_picker {
