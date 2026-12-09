@@ -234,6 +234,8 @@ struct HandleView {
     nub: Rect,
     /// How far it has slid out: 0 tucked in, 1 fully out.
     out: f32,
+    /// Whether the handle window is on screen, and so worth watching the mouse for.
+    visible: bool,
     /// Clicking the handle asks for the panel the same way the hotkey does.
     show: Arc<AtomicBool>,
     /// The panel's context, woken when the handle is clicked.
@@ -304,6 +306,7 @@ impl RostodApp {
             anchor: settings.anchor,
             nub: Rect::NOTHING,
             out: 0.0,
+            visible: false,
             show: show_requested.clone(),
             panel: cc.egui_ctx.clone(),
         }));
@@ -830,6 +833,7 @@ impl RostodApp {
                 view.mode = self.settings.handle;
                 view.anchor = self.settings.anchor;
                 view.nub = Rect::from_min_size(egui::pos2(pad, pad), Vec2::new(place.w, place.h));
+                view.visible = shown;
             }
         }
 
@@ -3351,9 +3355,11 @@ fn draw_handle(ctx: &egui::Context, class: egui::ViewportClass, view: &Arc<Mutex
     let out = view.out;
     if (out - goal).abs() > 0.001 {
         ctx.request_repaint();
-    } else if view.mode == Handle::Hover && out > 0.0 {
-        // Look again shortly while the nub is out, so it goes back in even if
-        // the window never hears that the pointer left it.
+    } else if view.mode == Handle::Hover && (out > 0.0 || view.visible) {
+        // Look again shortly while the handle is up, so the nub comes out for a
+        // pointer that was already there when the window appeared (no event
+        // announces it), and goes back in even if the window never hears that
+        // the pointer left.
         ctx.request_repaint_after(Duration::from_millis(80));
     }
 
