@@ -137,6 +137,10 @@ pub struct RostodApp {
     positioned: bool,
     letter_panel: bool,
     scroll_to_letter: Option<char>,
+    /// Where the All list sits this frame, and which letters have apps: the
+    /// letter grid covers the one and greys out the rest.
+    list_rect: Rect,
+    letters_present: HashSet<char>,
     /// Pin currently being dragged to a new position.
     drag_pin: Option<String>,
     drop_target: Option<DropTarget>,
@@ -326,6 +330,8 @@ impl RostodApp {
             positioned: false,
             letter_panel: false,
             scroll_to_letter: None,
+            list_rect: Rect::NOTHING,
+            letters_present: HashSet::new(),
             drag_pin: None,
             drop_target: None,
             open_folder: None,
@@ -1143,6 +1149,18 @@ impl RostodApp {
                     ui.add_space(8.0);
 
                     let scroll_height = (ui.available_height() - footer_h).max(80.0);
+                    self.list_rect = Rect::from_min_size(
+                        ui.cursor().min,
+                        Vec2::new(ui.available_width(), scroll_height),
+                    );
+                    self.letters_present = plan
+                        .rows
+                        .iter()
+                        .filter_map(|row| match &row.header {
+                            Some(Header::Letter(text)) => text.chars().next(),
+                            _ => None,
+                        })
+                        .collect();
                     egui::ScrollArea::vertical()
                         .id_salt("rostod_all")
                         .max_height(scroll_height)
@@ -2979,49 +2997,83 @@ impl RostodApp {
     }
 
     /// The letter grid the Start menu's All list opens from a letter heading.
+    /// It covers the list, greys out letters that have no apps, and a Back
+    /// link returns to the list.
     fn draw_letter_panel(&mut self, ctx: &egui::Context) {
-        if !self.letter_panel {
+        if !self.letter_panel || self.list_rect == Rect::NOTHING {
             return;
         }
 
         let theme = self.theme;
-        let screen = ctx.screen_rect();
+        let rect = self.list_rect;
         let mut chosen: Option<char> = None;
+        let mut back = false;
 
         egui::Area::new(Id::new("rostod_letters"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.right() - 300.0, screen.top() + 150.0))
+            .fixed_pos(rect.min)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
-                    .fill(theme.popup)
-                    .stroke(Stroke::new(1.0_f32, theme.border))
-                    .show(ui, |ui| {
-                        ui.set_min_width(240.0);
-                        let letters: Vec<char> = std::iter::once('#').chain('A'..='Z').collect();
-                        egui::Grid::new("rostod_letter_grid")
-                            .spacing(Vec2::new(4.0, 4.0))
-                            .show(ui, |ui| {
-                                for (index, letter) in letters.iter().enumerate() {
-                                    let button = egui::Button::new(
-                                        RichText::new(letter.to_string())
-                                            .size(12.0)
-                                            .color(theme.text),
-                                    )
-                                    .min_size(Vec2::new(26.0, 24.0));
-                                    if ui.add(button).clicked() {
-                                        chosen = Some(*letter);
-                                    }
-                                    if (index + 1) % 7 == 0 {
-                                        ui.end_row();
-                                    }
+                egui::Frame::none().fill(theme.panel).show(ui, |ui| {
+                    ui.set_min_size(rect.size());
+                    ui.set_max_size(rect.size());
+
+                    let link = egui::Button::new(
+                        RichText::new("‹ Back").size(13.0).color(theme.accent_fg()),
+                    )
+                    .frame(false);
+                    if ui.add(link).clicked() {
+                        back = true;
+                    }
+                    ui.add_space(10.0);
+
+                    const COLS: usize = 4;
+                    let cell = Vec2::new(rect.width() / COLS as f32, 46.0);
+                    let letters: Vec<char> = std::iter::once('#').chain('A'..='Z').collect();
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    for row in letters.chunks(COLS) {
+                        ui.horizontal(|ui| {
+                            for &letter in row {
+                                let present = self.letters_present.contains(&letter);
+                                let (area, response) = ui.allocate_exact_size(
+                                    cell,
+                                    if present {
+                                        Sense::click()
+                                    } else {
+                                        Sense::hover()
+                                    },
+                                );
+                                if present && response.hovered() {
+                                    ui.painter().rect_filled(
+                                        area.shrink(2.0),
+                                        Rounding::same(4.0),
+                                        theme.surface,
+                                    );
                                 }
-                            });
-                    });
+                                ui.painter().text(
+                                    area.center(),
+                                    Align2::CENTER_CENTER,
+                                    letter.to_string(),
+                                    FontId::proportional(18.0),
+                                    if present {
+                                        theme.text
+                                    } else {
+                                        theme.dim.gamma_multiply(0.5)
+                                    },
+                                );
+                                if present && response.clicked() {
+                                    chosen = Some(letter);
+                                }
+                            }
+                        });
+                    }
+                });
             });
 
         if let Some(letter) = chosen {
             self.scroll_to_letter = Some(letter);
             self.scroll_to_selected = false;
+            self.letter_panel = false;
+        } else if back {
             self.letter_panel = false;
         }
     }
