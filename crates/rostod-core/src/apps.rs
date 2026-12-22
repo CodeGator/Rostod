@@ -105,7 +105,7 @@ pub fn spawn_uwp_lookup() -> Receiver<Vec<AppEntry>> {
 }
 
 /// A fingerprint of the Start Menu trees from their names and timestamps, so
-/// the panel can tell apps were installed or removed without rescanning every
+/// the dock can tell apps were installed or removed without rescanning every
 /// shortcut. Hashing names as well as times catches changes inside one clock
 /// tick.
 pub fn shortcut_roots_fingerprint() -> u64 {

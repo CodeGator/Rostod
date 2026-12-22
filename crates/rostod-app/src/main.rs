@@ -1,30 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod about;
-mod app;
-mod menu;
-mod prefs;
-mod tabs;
+use rostod_core::apps;
+use rostod_windows::dockwin::Dock;
+use rostod_windows::{icon, icons, single, startup, taskbar, tray};
 
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
-
-use rostod_core::{apps, settings};
-use rostod_windows::{icon, icons, paths, single, startup, taskbar, theme};
-
-fn main() -> eframe::Result<()> {
-    let index = apps::build_index();
-
+fn main() {
     // `rostod.exe --scan` prints the discovered app index and exits.
     if std::env::args().any(|a| a == "--scan") {
-        let theme = theme::Theme::load();
-        println!(
-            "theme:   {} (accent #{:02X}{:02X}{:02X})",
-            if theme.dark { "dark" } else { "light" },
-            theme.accent.r(),
-            theme.accent.g(),
-            theme.accent.b()
-        );
+        let index = apps::build_index();
         for entry in &index {
             println!(
                 "{:<40} {:<10} {}",
@@ -34,12 +17,25 @@ fn main() -> eframe::Result<()> {
             );
         }
         println!("\n{} apps indexed", index.len());
-        return Ok(());
+        return;
+    }
+
+    // `rostod.exe --write-icon <file>` writes the app's icon file (assets/rostod.ico) and exits.
+    if let Some(at) = std::env::args().position(|a| a == "--write-icon") {
+        let path = std::env::args()
+            .nth(at + 1)
+            .unwrap_or_else(|| "rostod.ico".into());
+        match icon::write_ico(std::path::Path::new(&path)) {
+            Ok(()) => println!("wrote {path}"),
+            Err(err) => eprintln!("could not write {path}: {err}"),
+        }
+        return;
     }
 
     // `rostod.exe --icons` reports which apps yield a real icon, and how many
     // came from the disk cache.
     if std::env::args().any(|a| a == "--icons") {
+        let index = apps::build_index();
         let store = apps::store_apps();
         let (mut ok, mut cached, mut missing) = (0, 0, 0);
         for entry in index.iter().chain(store.iter()) {
@@ -68,15 +64,15 @@ fn main() -> eframe::Result<()> {
             }
         }
         println!("\n{ok} icons ({cached} cached), {missing} missing");
-        return Ok(());
+        return;
     }
 
-    // One instance per session; a second launch raises the running one.
+    // One instance per session; a second launch brings the running dock forward.
     let _guard = match single::acquire() {
         single::Acquired::Primary(guard) => guard,
         single::Acquired::Secondary => {
             single::ask_existing_to_toggle();
-            return Ok(());
+            return;
         }
     };
 
@@ -84,70 +80,18 @@ fn main() -> eframe::Result<()> {
     // development build, whose console would open at every login — is cleared.
     startup::forget_stale();
 
-    // Started by the sign-in entry: wait in the tray rather than showing.
-    let start_hidden = std::env::args().any(|arg| arg == startup::STARTUP_ARG);
-
-    // The shell owns where user data lives, so the settings files follow it:
-    // preferences roam, while placement and backups stay on this PC.
-    if let Some(dir) = paths::roaming_dir() {
-        let local = paths::local_dir().unwrap_or_else(|| dir.clone());
-        settings::init(dir, local);
-    }
-    // The panel reopens at the size it was last left, so the window is created
-    // at that size rather than resized up to it on its first frame.
-    let (settings, settings_note) = match settings::load() {
-        settings::Loaded::Read(settings) => (settings, None),
-        settings::Loaded::Missing => (settings::Settings::default(), None),
-        // The profile is left exactly where it is: the panel starts fresh and
-        // says why rather than letting an empty window look like lost data.
-        settings::Loaded::Unreadable(reason) => (
-            settings::Settings::default(),
-            Some(format!(
-                "Rostod could not read your saved settings ({reason}). The file was left \
-                 untouched; changes made now are kept in settings.new beside it."
-            )),
-        ),
-    };
-    let size = app::initial_size(&settings);
-
-    let show_requested = Arc::new(AtomicBool::new(false));
-    // Must run before eframe creates the window, so the window and Start
-    // entry share one AppUserModelID and Windows can match them when pinning.
+    // So the window, the tray and the Start entry share one identity.
     taskbar::set_process_app_id();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Rostod")
-            .with_inner_size([size.0, size.1])
-            // Resizable, but never smaller than the layout reads at or larger
-            // than a launcher has any business being.
-            .with_min_inner_size([app::MIN_W, app::MIN_H])
-            .with_max_inner_size([app::MAX_W, app::MAX_H])
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(true)
-            .with_taskbar(false)
-            .with_always_on_top()
-            .with_icon(Arc::new(egui::IconData {
-                rgba: icon::rgba(),
-                width: 32,
-                height: 32,
-            })),
-        ..Default::default()
-    };
+    let dock = Dock::start();
+    let handle = dock.handle();
+    {
+        let handle = handle.clone();
+        single::watch_activation_requests(move || handle.summon());
+    }
 
-    eframe::run_native(
-        "Rostod",
-        options,
-        Box::new(move |cc| {
-            Ok(Box::new(app::RostodApp::new(
-                cc,
-                index,
-                settings,
-                settings_note,
-                show_requested,
-                start_hidden,
-            )))
-        }),
-    )
+    // The dock lives on its own thread; this one holds the tray icon until Quit.
+    let quit = handle.clone();
+    tray::run(move || handle.summon(), move || quit.close());
+    drop(dock);
 }

@@ -1,6 +1,13 @@
-//! Rostod's Windows integration: shell, tray, hotkey, theme and taskbar.
+//! Rostod's Windows integration: the dock's window, its menus, tray, shortcut and shell actions.
 
 pub mod context;
+pub mod dockabout;
+pub mod dockinput;
+pub mod dockmenu;
+pub mod dockpaint;
+pub mod dockprefs;
+pub mod dockwin;
+pub mod glass;
 pub mod hotkey;
 pub mod icon;
 pub mod icons;
@@ -8,7 +15,7 @@ pub mod monitors;
 pub mod paths;
 pub mod single;
 pub mod startup;
-pub mod sync;
 pub mod taskbar;
-pub mod theme;
+pub mod text;
 pub mod tray;
+pub mod wallpaper;

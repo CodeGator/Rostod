@@ -7,9 +7,7 @@
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
@@ -29,63 +27,43 @@ use rostod_core::apps::{AppEntry, Target};
 
 /// Rendered at 64 px so the icon stays sharp when Windows scales the UI.
 const ICON_PX: u32 = 64;
-/// Parallel extractors for a cold cache; a warm one does not care.
-const WORKERS: usize = 4;
 const CACHE_MAGIC: &[u8; 4] = b"RST1";
 /// A ceiling for the icon cache, about 24 MB of 64 px RGBA. The sweep keeps
 /// the newest files.
 const MAX_CACHE_FILES: usize = 1_500;
 
-/// Load icons for `entries` and upload each as a texture. Results arrive on
-/// `tx` as `(key, texture)`, cache hits first since they need no shell work.
-pub fn spawn_loader(
-    ctx: egui::Context,
-    entries: Vec<AppEntry>,
-    tx: Sender<(String, TextureHandle)>,
-) {
-    if entries.is_empty() {
-        return;
+/// An icon as read from the shell or the cache: premultiplied RGBA, row by row.
+struct Image {
+    size: [usize; 2],
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Image {
+    fn from_rgba_premultiplied(size: [usize; 2], rgba: &[u8]) -> Image {
+        Image {
+            size,
+            pixels: rgba.as_chunks::<4>().0.to_vec(),
+        }
     }
 
-    // Extracting costs ~56 ms per icon and happens in the shell's process, so a
-    // cold cache is worth sharing between workers. A warm one finishes in a few
-    // milliseconds either way.
-    let per_worker = entries.len().div_ceil(WORKERS);
-    let mut rest = entries;
-    while !rest.is_empty() {
-        let take = per_worker.min(rest.len());
-        let tail = rest.split_off(take);
-        let chunk = rest;
-        rest = tail;
-
-        let ctx = ctx.clone();
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            // Safe: each worker only touches COM through its own apartment.
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
-            for entry in chunk {
-                match obtain(&entry) {
-                    Ok(image) => {
-                        let texture = ctx.load_texture(
-                            format!("icon:{}", entry.key),
-                            image,
-                            TextureOptions::LINEAR,
-                        );
-                        if tx.send((entry.key, texture)).is_err() {
-                            break;
-                        }
-                        ctx.request_repaint();
-                    }
-                    Err(reason) => {
-                        if std::env::var_os("ROSTOD_DEBUG_ICONS").is_some() {
-                            eprintln!("icon failed for {}: {reason}", entry.parsing_name());
-                        }
-                    }
-                }
-            }
-        });
+    fn from_rgba_unmultiplied(size: [usize; 2], rgba: &[u8]) -> Image {
+        let premul = |c: u8, a: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+        Image {
+            size,
+            pixels: rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| {
+                    [
+                        premul(p[0], p[3]),
+                        premul(p[1], p[3]),
+                        premul(p[2], p[3]),
+                        p[3],
+                    ]
+                })
+                .collect(),
+        }
     }
 }
 
@@ -111,8 +89,28 @@ pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), String> {
     Ok((image.size[0], image.size[1], false))
 }
 
+/// An icon's pixels without a texture: premultiplied RGBA, row by row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pixels {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The icon for `entry` from the cache, or from the shell when it is not cached yet. For windows that draw
+/// themselves; the calling thread needs COM (apartment-threaded, as the loader's workers have it).
+pub fn pixels(entry: &AppEntry) -> Option<Pixels> {
+    let image = obtain(entry).ok()?;
+    let rgba = image.pixels.iter().flatten().copied().collect();
+    Some(Pixels {
+        w: image.size[0] as u32,
+        h: image.size[1] as u32,
+        rgba,
+    })
+}
+
 /// Cache first, shell second.
-fn obtain(entry: &AppEntry) -> Result<ColorImage, String> {
+fn obtain(entry: &AppEntry) -> Result<Image, String> {
     let stamp = icon_stamp(entry);
     let path = cache_file(&entry.key);
 
@@ -190,7 +188,7 @@ fn cache_file(key: &str) -> Option<PathBuf> {
 }
 
 /// Throw every cached icon away, so the next load redraws each one from the
-/// shell. The panel calls this when the user asks it to rescan, which is the
+/// shell. The dock calls this when the user asks for fresh icons, which is the
 /// way out of a picture the shell handed back from its own stale cache.
 pub fn clear() {
     if let Some(dir) = crate::paths::local_dir().map(|dir| dir.join("icons")) {
@@ -263,7 +261,7 @@ fn surplus(mut files: Vec<(PathBuf, u64)>, keep: &HashSet<u64>) -> Vec<PathBuf> 
     doomed
 }
 
-fn read_cached(path: &Path, stamp: u64) -> Option<ColorImage> {
+fn read_cached(path: &Path, stamp: u64) -> Option<Image> {
     let data = std::fs::read(path).ok()?;
     if data.len() < 20 || &data[0..4] != CACHE_MAGIC {
         return None;
@@ -284,19 +282,15 @@ fn read_cached(path: &Path, stamp: u64) -> Option<ColorImage> {
     if bytes.len() != expected {
         return None;
     }
-    let (pixels, _) = bytes.as_chunks::<4>();
-    let pixels = pixels
-        .iter()
-        .map(|pixel| Color32::from_rgba_premultiplied(pixel[0], pixel[1], pixel[2], pixel[3]))
-        .collect();
+    let pixels = bytes.as_chunks::<4>().0.to_vec();
 
-    Some(ColorImage {
+    Some(Image {
         size: [width, height],
         pixels,
     })
 }
 
-fn write_cached(path: &Path, stamp: u64, image: &ColorImage) {
+fn write_cached(path: &Path, stamp: u64, image: &Image) {
     let Some(dir) = path.parent() else {
         return;
     };
@@ -310,7 +304,7 @@ fn write_cached(path: &Path, stamp: u64, image: &ColorImage) {
     out.extend_from_slice(&(image.size[0] as u32).to_le_bytes());
     out.extend_from_slice(&(image.size[1] as u32).to_le_bytes());
     for pixel in &image.pixels {
-        out.extend_from_slice(&[pixel.r(), pixel.g(), pixel.b(), pixel.a()]);
+        out.extend_from_slice(pixel);
     }
 
     // Write through a temporary file so a killed process can't leave a
@@ -321,7 +315,7 @@ fn write_cached(path: &Path, stamp: u64, image: &ColorImage) {
     }
 }
 
-fn extract(parsing_name: &str) -> Result<ColorImage, String> {
+fn extract(parsing_name: &str) -> Result<Image, String> {
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None)
@@ -339,7 +333,7 @@ fn extract(parsing_name: &str) -> Result<ColorImage, String> {
     }
 }
 
-unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
+unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<Image, String> {
     let mut header = BITMAP::default();
     if GetObjectW(
         HGDIOBJ(bitmap.0),
@@ -385,7 +379,7 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
         return Err("GetDIBits returned 0 rows".to_string());
     }
 
-    // The DIB is BGRA; egui wants RGBA.
+    // The DIB is BGRA; the cache keeps RGBA.
     let (quads, _) = pixels.as_chunks_mut::<4>();
     for pixel in quads.iter_mut() {
         pixel.swap(0, 2);
@@ -405,9 +399,9 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<ColorImage, String> {
 
     let size = [width as usize, height as usize];
     Ok(if straight {
-        ColorImage::from_rgba_unmultiplied(size, &pixels)
+        Image::from_rgba_unmultiplied(size, &pixels)
     } else {
-        ColorImage::from_rgba_premultiplied(size, &pixels)
+        Image::from_rgba_premultiplied(size, &pixels)
     })
 }
 

@@ -7,7 +7,7 @@ use winreg::RegKey;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "Rostod";
-/// Tells the app to begin in the tray rather than showing the panel.
+/// Tells the app to begin in the tray rather than showing anything.
 pub const STARTUP_ARG: &str = "--startup";
 
 /// The command line in the Run key, if there is one.

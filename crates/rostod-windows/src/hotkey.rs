@@ -1,6 +1,5 @@
 //! The global summon shortcut: parsing it, recording it, registering it.
 
-use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
 
@@ -107,126 +106,16 @@ fn code_for(name: &str) -> Option<Code> {
     })
 }
 
-/// `ctrl+alt+r` from a captured press, when it can be a global shortcut.
-pub fn hotkey_text(modifiers: &egui::Modifiers, key: egui::Key) -> Option<String> {
-    // Without Ctrl or Alt a global shortcut would swallow ordinary typing.
-    if !(modifiers.ctrl || modifiers.alt) {
-        return None;
-    }
-    let name = hotkey_key_name(key)?;
-    let mut parts = Vec::with_capacity(4);
-    if modifiers.ctrl {
-        parts.push("ctrl");
-    }
-    if modifiers.alt {
-        parts.push("alt");
-    }
-    if modifiers.shift {
-        parts.push("shift");
-    }
-    parts.push(name);
-    Some(parts.join("+"))
-}
-
-/// The name `code_for` and `hotkey_from_text` know a key by, if any.
-fn hotkey_key_name(key: egui::Key) -> Option<&'static str> {
-    use egui::Key;
-    Some(match key {
-        Key::Space => "space",
-        Key::Enter => "enter",
-        Key::Tab => "tab",
-        Key::A => "a",
-        Key::B => "b",
-        Key::C => "c",
-        Key::D => "d",
-        Key::E => "e",
-        Key::F => "f",
-        Key::G => "g",
-        Key::H => "h",
-        Key::I => "i",
-        Key::J => "j",
-        Key::K => "k",
-        Key::L => "l",
-        Key::M => "m",
-        Key::N => "n",
-        Key::O => "o",
-        Key::P => "p",
-        Key::Q => "q",
-        Key::R => "r",
-        Key::S => "s",
-        Key::T => "t",
-        Key::U => "u",
-        Key::V => "v",
-        Key::W => "w",
-        Key::X => "x",
-        Key::Y => "y",
-        Key::Z => "z",
-        Key::Num0 => "0",
-        Key::Num1 => "1",
-        Key::Num2 => "2",
-        Key::Num3 => "3",
-        Key::Num4 => "4",
-        Key::Num5 => "5",
-        Key::Num6 => "6",
-        Key::Num7 => "7",
-        Key::Num8 => "8",
-        Key::Num9 => "9",
-        Key::F1 => "f1",
-        Key::F2 => "f2",
-        Key::F3 => "f3",
-        Key::F4 => "f4",
-        Key::F5 => "f5",
-        Key::F6 => "f6",
-        Key::F7 => "f7",
-        Key::F8 => "f8",
-        Key::F9 => "f9",
-        Key::F10 => "f10",
-        Key::F11 => "f11",
-        Key::F12 => "f12",
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pressed(ctrl: bool, alt: bool, shift: bool) -> egui::Modifiers {
-        egui::Modifiers {
-            alt,
-            ctrl,
-            shift,
-            mac_cmd: false,
-            command: ctrl,
-        }
-    }
-
     #[test]
-    fn a_captured_press_becomes_a_registrable_shortcut() {
-        let text = hotkey_text(&pressed(true, true, false), egui::Key::R).unwrap();
-        assert_eq!(text, "ctrl+alt+r");
-        assert!(hotkey_from_text(&text).is_some());
-        assert_eq!(pretty_hotkey(&text), "Ctrl + Alt + R");
-
-        for key in [
-            egui::Key::Space,
-            egui::Key::Enter,
-            egui::Key::Tab,
-            egui::Key::Num0,
-            egui::Key::Num9,
-            egui::Key::F1,
-            egui::Key::F12,
-        ] {
-            let text = hotkey_text(&pressed(true, false, true), key).unwrap();
-            assert!(text.starts_with("ctrl+shift+"), "{text}");
-            assert!(hotkey_from_text(&text).is_some(), "{text}");
+    fn a_shortcut_in_text_form_registers_and_reads_back() {
+        for text in ["ctrl+alt+space", "ctrl+shift+r", "alt+f2", "ctrl+0"] {
+            assert!(hotkey_from_text(text).is_some(), "{text}");
         }
-    }
-
-    #[test]
-    fn a_press_without_ctrl_or_alt_is_refused() {
-        assert!(hotkey_text(&pressed(false, false, false), egui::Key::R).is_none());
-        assert!(hotkey_text(&pressed(false, false, true), egui::Key::R).is_none());
-        assert!(hotkey_text(&pressed(true, true, false), egui::Key::ArrowDown).is_none());
+        assert!(hotkey_from_text("ctrl+alt+nothing").is_none());
+        assert_eq!(pretty_hotkey("ctrl+alt+r"), "Ctrl + Alt + R");
     }
 }

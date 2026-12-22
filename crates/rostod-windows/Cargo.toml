@@ -8,10 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 rostod-core.workspace = true
-eframe.workspace = true
-egui.workspace = true
 global-hotkey.workspace = true
 tray-icon.workspace = true
 windows.workspace = true
-windows-future.workspace = true
+png.workspace = true
 winreg.workspace = true
