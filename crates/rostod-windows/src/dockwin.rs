@@ -1114,7 +1114,6 @@ const ADD_APP: u32 = 3;
 const RENAME_PAGE: u32 = 4;
 const PREFERENCES: u32 = 5;
 const ABOUT: u32 = 7;
-const FRESH_ICONS: u32 = 8;
 const APP_BASE: u32 = 1000;
 /// Most apps shown in one menu; more go on to a "More" row, since a menu does not scroll.
 const PER_MENU: usize = 22;
@@ -1135,7 +1134,6 @@ fn dock_menu() {
             Item::new(DELETE_PAGE, "Delete this page").enabled(current > 0),
             Item::separator(),
             Item::new(PREFERENCES, "Preferences\u{2026}"),
-            Item::new(FRESH_ICONS, "Refresh icons"),
             Item::new(ABOUT, "About Rostod\u{2026}"),
         ],
         scale,
@@ -1148,7 +1146,6 @@ fn dock_menu() {
             DELETE_PAGE => handle.delete_current_page(),
             PREFERENCES => preferences(),
             ABOUT => about_menu(),
-            FRESH_ICONS => handle.refresh_icons(),
             _ => {}
         }),
     });

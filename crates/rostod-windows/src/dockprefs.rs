@@ -1,7 +1,7 @@
 //! The dock's preferences box: a glass popup like the menus, with a slider for how wide the dock may get and a
 //! choice of the top or the bottom of the screen. Changes are reported as they are made (a drag is reported when
-//! the button comes up), so the dock moves while the box is open. Esc, Done, or anything else being activated
-//! closes it.
+//! the button comes up), so the dock moves while the box is open. Esc, or anything else being activated, closes
+//! it.
 
 use std::cell::RefCell;
 use std::sync::Once;
@@ -49,10 +49,11 @@ pub struct Geo {
     pub track_y: f32,
     pub track_w: f32,
     pub knob: f32,
-    /// The Top and Bottom buttons, and Done: left, top, width, height.
+    /// The Top and Bottom buttons: left, top, width, height.
     pub top: (f32, f32, f32, f32),
     pub bottom: (f32, f32, f32, f32),
-    pub done: (f32, f32, f32, f32),
+    /// The Refresh icons button, along the bottom.
+    pub refresh: (f32, f32, f32, f32),
     /// The auto-hide row, which is all one button.
     pub auto: (f32, f32, f32, f32),
     /// The keep-windows-clear row.
@@ -89,10 +90,10 @@ impl Geo {
             display_btn: (w - (PAD + PICK_W) * s, 344.0 * s, PICK_W * s, 36.0 * s),
             keys: (PAD * s, 388.0 * s, w - PAD * 2.0 * s, 36.0 * s),
             keys_btn: (w - (PAD + PICK_W) * s, 388.0 * s, PICK_W * s, 36.0 * s),
-            done: (
-                w - (PAD + 92.0) * s,
+            refresh: (
+                PAD * s,
                 (HEIGHT - PAD - BUTTON_H) * s,
-                92.0 * s,
+                w - PAD * 2.0 * s,
                 BUTTON_H * s,
             ),
         }
@@ -561,18 +562,18 @@ fn repaint(hwnd: HWND) {
             b.recording,
         );
 
-        // Done
-        fill_rrect(&mut img, g.done, 10.0 * s, (255, 255, 255, 0x2C));
-        stroke_rrect(&mut img, g.done, 10.0 * s, 0.0, true, |_| {
-            0x58 as f32 / 255.0
+        // Refresh icons
+        fill_rrect(&mut img, g.refresh, 10.0 * s, (255, 255, 255, 0x1C));
+        stroke_rrect(&mut img, g.refresh, 10.0 * s, 0.0, true, |_| {
+            0x40 as f32 / 255.0
         });
-        let font = Font::ui((14.0 * s).round() as i32);
-        let (tw, th) = text::measure("Done", font);
+        let rfont = Font::ui((14.0 * s).round() as i32);
+        let (rw, rh) = text::measure("Refresh icons", rfont);
         label(
             &mut img,
-            "Done",
-            g.done.0 + (g.done.2 - tw as f32) / 2.0,
-            g.done.1 + (g.done.3 - th as f32) / 2.0,
+            "Refresh icons",
+            g.refresh.0 + (g.refresh.2 - rw as f32) / 2.0,
+            g.refresh.1 + (g.refresh.3 - rh as f32) / 2.0,
             14.0,
             white,
             false,
@@ -652,32 +653,35 @@ unsafe extern "system" fn proc(
                     let hit = BOX.with(|b| {
                         let mut b = b.borrow_mut();
                         let b = b.as_mut()?;
-                        if inside(b.geo.done, x, y) {
-                            return Some(None);
+                        if inside(b.geo.refresh, x, y) {
+                            if let Some(dock) = crate::dockwin::global() {
+                                dock.refresh_icons();
+                            }
+                            return Some(false);
                         }
                         if inside(b.geo.login, x, y) {
                             let want = !b.login;
                             let _ = startup::set(want);
                             b.login = startup::current();
-                            return Some(Some(false));
+                            return Some(false);
                         }
                         if inside(b.geo.display_btn, x, y) {
                             let devices: Vec<String> =
                                 monitors::list().into_iter().map(|m| m.device).collect();
                             b.prefs.monitor = next_monitor(&b.prefs.monitor, &devices);
-                            return Some(Some(true));
+                            return Some(true);
                         }
                         if inside(b.geo.keys_btn, x, y) {
                             b.recording = !b.recording;
-                            return Some(Some(false));
+                            return Some(false);
                         }
                         if inside(b.geo.reserve, x, y) {
                             b.prefs.reserve = !b.prefs.reserve;
-                            return Some(Some(true));
+                            return Some(true);
                         }
                         if inside(b.geo.auto, x, y) {
                             b.prefs.auto_hide = !b.prefs.auto_hide;
-                            return Some(Some(true));
+                            return Some(true);
                         }
                         let edge = if inside(b.geo.top, x, y) {
                             Edge::Top
@@ -688,17 +692,13 @@ unsafe extern "system" fn proc(
                         };
                         let moved = b.prefs.edge != edge;
                         b.prefs.edge = edge;
-                        Some(Some(moved))
+                        Some(moved)
                     });
-                    match hit {
-                        Some(None) => close(),
-                        Some(Some(moved)) => {
-                            repaint(hwnd);
-                            if moved {
-                                changed();
-                            }
+                    if let Some(moved) = hit {
+                        repaint(hwnd);
+                        if moved {
+                            changed();
                         }
-                        None => {}
                     }
                 }
                 None => {}
@@ -785,9 +785,9 @@ mod tests {
         assert!(g.reserve.1 + g.reserve.3 <= g.login.1);
         assert!(g.login.1 + g.login.3 <= g.display.1);
         assert!(g.display.1 + g.display.3 <= g.keys.1);
-        assert!(g.keys.1 + g.keys.3 < g.done.1, "Done is below that");
+        assert!(g.keys.1 + g.keys.3 < g.refresh.1, "Refresh is below that");
         assert!(g.display_btn.0 + g.display_btn.2 <= g.w as f32);
-        assert!(g.done.1 + g.done.3 <= g.h as f32);
+        assert!(g.refresh.1 + g.refresh.3 <= g.h as f32);
         assert!(g.on_slider(g.knob_x(50), g.track_y));
         assert!(!g.on_slider(g.knob_x(50), g.top.1));
         assert!(Geo::new(2.0).w > g.w);

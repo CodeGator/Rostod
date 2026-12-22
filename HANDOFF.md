@@ -1,5 +1,60 @@
 # Handoff
 
+## To do next
+
+- **Rewrite README.md.** It still describes the egui panel (tabs, pins, themes, the handle, "built
+  with egui", the `rostod-app` crate as "the egui/eframe application"). Describe the dock instead:
+  what it is, the pages, the preferences, the summon shortcut, the tray, building and releasing.
+- The entries below this one (December 7 and 8) are about the old panel. They are history; the
+  panel, its settings file and everything in them are gone.
+
+## The dock replaces the panel (December 22, 2026)
+
+Rostod is now a liquid-glass dock and nothing else. The egui panel, its themes, accent colour,
+pins, tabs, hidden apps, "Import from Start menu" and "Pin to taskbar" were removed on purpose.
+Nothing is imported from the old `settings` file; it is left on disk, unread.
+
+How it is built:
+
+- `rostod-windows/src/dockwin.rs` is the dock: a plain Win32 layered window on its own thread,
+  painted by `dockpaint.rs` (pure, tested) and shown with `UpdateLayeredWindow`. The glass
+  (`glass.rs`, a port of MacDock's lens) samples the wallpaper (`wallpaper.rs`). `text.rs` draws
+  text with GDI.
+- The popups are layered windows on the same thread, with glass from `dockmenu::glass_panel`:
+  `dockmenu` (menus), `dockinput` (rename box), `dockprefs` (preferences), `dockabout` (About).
+  They close when anything else is activated or the dock is clicked.
+- `rostod-core/src/dock.rs` is the data and the file format (`%APPDATA%\Rostod\dock`, or
+  `...\Rostod\dev\dock` for a build run from `target`): pages, apps, and the preferences. The
+  first page is always "Dock" and cannot be renamed or deleted.
+- `rostod-app` is now only `main.rs`: single instance, the dock, and the tray's message loop
+  (`tray::run`). `rostod.exe --scan`, `--icons` and `--write-icon <file>` still work.
+- `rostod-windows/build.rs` builds the Open Source list for About from `Cargo.lock`.
+
+Behaviour worth knowing:
+
+- Preferences: maximum width, top or bottom, hide when not in use, keep windows clear (an AppBar
+  reservation, only when not auto-hiding), start at sign-in, display, summon shortcut, and
+  Refresh icons. No Done button: Esc or clicking elsewhere closes it.
+- The summon shortcut (default `ctrl+alt+space`) is registered on the dock's thread. If another
+  program holds it, the preferences box says "Taken: pick another". On the author's machine
+  another program holds the default.
+- Summon (shortcut, second launch, tray click) brings the dock out of hiding for 5 seconds and
+  opens the page menu.
+- The app list follows the Start menu: the shortcuts are checked every 3 seconds and read again
+  when they change; Store apps are read again every minute. Apps dropped on the dock are kept.
+- Right-clicking an app: Move to page, Copy to page, Remove from this page, and for shortcut
+  apps Run as administrator and Open file location.
+- Start at sign-in does nothing from a development build, by the old rule (a `target` build must
+  not reach the Run key).
+
+Not checked by hand yet: Move/Copy to page, real file drops, mouse-wheel scrolling, the bottom
+edge with auto-hide or reserved space, and a display other than the primary one (there is only
+one on the author's machine).
+
+The icon (`icon.rs`) is drawn in code at any size. `assets/rostod.ico` is made from it with
+`rostod.exe --write-icon assets\rostod.ico`. The exe itself has no icon embedded, so Explorer
+shows a generic one for `rostod.exe`; the tray, installer and shortcuts use the new one.
+
 ## The console window at sign-in (December 8, 2026)
 
 Report: after signing in to Windows, Rostod left an open console window on the desktop.
