@@ -55,6 +55,20 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # Advisories, yanked releases, licences and sources (deny.toml). The tool is a pinned release, checked
+      # against its published SHA-256 before it runs.
+      - name: Check dependencies
+        env:
+          DENY_VERSION: "0.22.2"
+          DENY_SHA256: da696b3647f5a661d599807cadb13ed120e56fb421ee3ef113082c274194572c
+        run: |
+          name="cargo-deny-$DENY_VERSION-x86_64-pc-windows-msvc"
+          curl --fail --silent --show-error --location --output deny.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$name.tar.gz"
+          echo "$DENY_SHA256  deny.tar.gz" | sha256sum --check --strict
+          tar -xzf deny.tar.gz
+          "./$name/cargo-deny.exe" --locked check
+
       - name: Test
         shell: pwsh
         run: cargo test --locked --workspace
