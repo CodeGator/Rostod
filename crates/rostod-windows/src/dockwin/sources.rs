@@ -40,6 +40,7 @@ pub(super) fn start(handle: &Handle) {
         let _open = heard;
         let mut store_keys: HashSet<String> = HashSet::new();
         let mut next_store = Instant::now();
+        let mut seeded = false;
         loop {
             let mut changed = false;
             let now = apps::shortcut_roots_fingerprint();
@@ -67,6 +68,11 @@ pub(super) fn start(handle: &Handle) {
             if changed {
                 later.poke();
             }
+            // The first pass has read both the shortcuts and the Store apps: the dock can be given its starters.
+            if !seeded {
+                seeded = true;
+                later.seed_new_dock();
+            }
             let wait = next_store
                 .saturating_duration_since(Instant::now())
                 .min(SAFETY_POLL);
@@ -76,6 +82,27 @@ pub(super) fn start(handle: &Handle) {
             }
         }
     });
+}
+
+/// The standard Windows apps a new dock starts with, in this order (matched by name, any that are missing are
+/// skipped).
+const STARTERS: [&str; 7] = [
+    "file explorer",
+    "microsoft edge",
+    "notepad",
+    "calculator",
+    "paint",
+    "snipping tool",
+    "settings",
+];
+
+/// The keys of the starter apps among `known`.
+pub(super) fn starter_keys(known: &[AppEntry]) -> Vec<String> {
+    STARTERS
+        .iter()
+        .filter_map(|name| known.iter().find(|e| e.name_lower == *name))
+        .map(|e| e.key.clone())
+        .collect()
 }
 
 /// Swap what one source (the Start menu's shortcuts, or the Store apps) gave before for what it gives now. `keys` are
@@ -106,6 +133,22 @@ mod tests {
             folder: None,
             target: Target::Aumid(key.to_string()),
         }
+    }
+
+    #[test]
+    fn a_new_dock_starts_with_the_standard_apps_that_are_installed() {
+        let mut calc = app("c");
+        calc.name_lower = "calculator".into();
+        let mut edge = app("e");
+        edge.name_lower = "microsoft edge".into();
+        let other = app("x");
+        let keys = starter_keys(&[other, calc, edge]);
+        assert_eq!(
+            keys,
+            ["e", "c"],
+            "in the starters' order, strangers left out"
+        );
+        assert!(starter_keys(&[app("x")]).is_empty());
     }
 
     #[test]

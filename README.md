@@ -23,6 +23,9 @@ and groups them into named pages. It follows your Start menu, so there is nothin
 - **Apps.** The app list follows the Start menu. Its folders are watched, so a new install shows up
   within a couple of seconds, and Store apps are read again every few minutes. You can also drop a
   file or shortcut on the dock to add it, and apps you drop are kept.
+- **A new dock isn't empty.** The first time Rostod runs, with no saved dock, it puts a few standard
+  Windows apps on the first page (File Explorer, Edge, Notepad, Calculator, Paint, Snipping Tool,
+  Settings, whichever are installed). It never adds them to a dock that has been saved before.
 - **Rearrange.** Drag an icon left or right along the dock; a bar shows where it will land.
 - **Drag off.** Pull an icon off the dock onto the desktop or a folder to make a shortcut. The icon
   stays on the dock.

@@ -12,6 +12,8 @@ pub(super) struct Shared {
     pub(super) known: Vec<AppEntry>,
     /// The dock file exists but could not be read: it is left alone, and saves go to `dock.new`.
     pub(super) unreadable: bool,
+    /// There was no dock file when Rostod started, so the first apps found are put on the dock (once).
+    pub(super) fresh: bool,
 }
 
 /// What putting an app on another page does to the page it came from.
@@ -113,6 +115,24 @@ impl Handle {
 
     /// Put app `key` in front of or behind app `target` on the page being shown, as a drag along the row asks: it
     /// takes the place `target` has now.
+    /// On a first run, put a few standard Windows apps on the dock so it has something to show. Does nothing if
+    /// the dock file was already there, or the first page has apps on it. Called once the apps have been found.
+    pub(super) fn seed_new_dock(&self) {
+        self.edit(|s| {
+            if !std::mem::take(&mut s.fresh) || s.unreadable {
+                return false;
+            }
+            if s.file.pages.first().is_none_or(|p| !p.apps.is_empty()) {
+                return false;
+            }
+            let mut added = false;
+            for key in sources::starter_keys(&s.known) {
+                added |= s.file.add(0, &key);
+            }
+            added
+        });
+    }
+
     pub fn reorder(&self, key: &str, target: &str) {
         self.edit(|s| {
             let page = s.file.current;
@@ -237,12 +257,14 @@ pub struct Dock {
 impl Dock {
     /// Start the window's thread; the dock shows as soon as it is up.
     pub fn start() -> Dock {
+        let fresh = store::list_path().is_some_and(|p| !p.exists());
         let (file, unreadable) = store::load_file();
         let handle = Handle {
             shared: Arc::new(Mutex::new(Shared {
                 file,
                 known: Vec::new(),
                 unreadable,
+                fresh,
             })),
             hwnd: Arc::new(AtomicIsize::new(0)),
         };
