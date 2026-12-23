@@ -20,7 +20,7 @@ pub enum ShellError {
     NotAShortcut { name: String, wanted: &'static str },
     /// A helper program could not be started.
     Start {
-        program: &'static str,
+        program: String,
         source: std::io::Error,
     },
 }
@@ -109,7 +109,12 @@ pub fn open_location(entry: &AppEntry) -> Result<(), ShellError> {
             wanted: "has no file to show",
         });
     };
-    run("explorer.exe", &[format!("/select,{}", path.display())])
+    // `explorer.exe` is in the Windows folder, not `System32`.
+    run(
+        "explorer.exe",
+        rostod_core::sys::windows("explorer.exe"),
+        &[format!("/select,{}", path.display())],
+    )
 }
 
 /// Launch the shortcut elevated; Windows shows the UAC prompt.
@@ -137,15 +142,19 @@ pub fn open_url(url: &str) -> Result<(), ShellError> {
     shell("open", url, "open the link")
 }
 
-fn run(program: &'static str, args: &[String]) -> Result<(), ShellError> {
-    // Every caller names a System32 tool; resolve it so a planted executable
-    // beside Rostod is never picked up by CreateProcess.
-    Command::new(rostod_core::sys::system32(program))
+/// Start `path` (named `program` in messages) with `args`, with no console window.
+fn run(program: &str, path: std::path::PathBuf, args: &[String]) -> Result<(), ShellError> {
+    // The caller names an absolute path under the Windows folder, so a planted executable beside Rostod is never
+    // picked up by CreateProcess.
+    Command::new(path)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|source| ShellError::Start { program, source })
+        .map_err(|source| ShellError::Start {
+            program: program.to_string(),
+            source,
+        })
 }
 
 #[cfg(test)]
@@ -171,7 +180,7 @@ mod tests {
             "Calculator is not a shortcut, so it cannot be elevated."
         );
         let start = ShellError::Start {
-            program: "explorer.exe",
+            program: "explorer.exe".to_string(),
             source: std::io::Error::other("no such file"),
         };
         assert_eq!(
@@ -180,6 +189,16 @@ mod tests {
         );
         assert!(std::error::Error::source(&start).is_some());
         assert!(std::error::Error::source(&refused).is_none());
+    }
+
+    #[test]
+    fn a_tool_that_cannot_start_is_an_error_not_a_silent_nothing() {
+        let missing = std::path::PathBuf::from(r"C:\no\such\rostod-tool.exe");
+        let err = run("rostod-tool.exe", missing, &[]).unwrap_err();
+        assert!(matches!(err, ShellError::Start { .. }));
+        assert!(err
+            .to_string()
+            .starts_with("Windows could not start rostod-tool.exe"));
     }
 
     #[test]
