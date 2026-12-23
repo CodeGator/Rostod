@@ -60,16 +60,23 @@ pub(super) fn menu_context(item: usize) -> Option<(Anchor, f32, WorkArea, Handle
     })
 }
 
+/// The places of the pages as a menu lists them: the first page (Dock) at the top, the rest A to Z whatever the case.
+/// A menu item still carries the page's own place, so the order shown is only the order shown.
+pub(super) fn menu_order(names: &[String]) -> Vec<usize> {
+    let mut rest: Vec<usize> = (1..names.len()).collect();
+    rest.sort_by_key(|&i| (names[i].to_lowercase(), i));
+    (0..names.len().min(1)).chain(rest).collect()
+}
+
 /// The launcher's menu: the pages, with the shown one checked. Making and deleting them is in the dock menu.
 pub(super) fn page_menu() {
     let Some((anchor, scale, work, handle)) = menu_context(item_of(Slot::Launcher)) else {
         return;
     };
     let (names, current) = handle.pages();
-    let items: Vec<Item> = names
-        .iter()
-        .enumerate()
-        .map(|(i, name)| Item::new(PAGE_BASE + i as u32, name.clone()).checked(i == current))
+    let items: Vec<Item> = menu_order(&names)
+        .into_iter()
+        .map(|i| Item::new(PAGE_BASE + i as u32, names[i].clone()).checked(i == current))
         .collect();
     dockmenu::show(dockmenu::Request {
         items,
@@ -346,11 +353,10 @@ pub(super) fn page_picker(entry: AppEntry, names: Vec<String>, current: usize, h
     let Some((anchor, scale, work, handle)) = menu_context(item_of(Slot::Menu)) else {
         return;
     };
-    let items: Vec<Item> = names
-        .iter()
-        .enumerate()
-        .filter(|&(i, _)| i != current)
-        .map(|(i, name)| Item::new(PAGE_BASE + i as u32, name.clone()))
+    let items: Vec<Item> = menu_order(&names)
+        .into_iter()
+        .filter(|&i| i != current)
+        .map(|i| Item::new(PAGE_BASE + i as u32, names[i].clone()))
         .collect();
     dockmenu::show(dockmenu::Request {
         items,
@@ -363,4 +369,35 @@ pub(super) fn page_picker(entry: AppEntry, names: Vec<String>, current: usize, h
             }
         }),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_first_page_leads_and_the_rest_are_sorted_whatever_the_case() {
+        let pages = names(&["Dock", "work", "Creative", "Zoo", "apps", "Music"]);
+        let shown: Vec<&str> = menu_order(&pages)
+            .into_iter()
+            .map(|i| pages[i].as_str())
+            .collect();
+        assert_eq!(shown, ["Dock", "apps", "Creative", "Music", "work", "Zoo"]);
+        // a page that would sort above "Dock" does not go above it
+        let pages = names(&["Dock", "Aardvark"]);
+        assert_eq!(menu_order(&pages), [0, 1]);
+        // the places are the pages' own, so a pick still means the right page
+        let pages = names(&["Dock", "b", "a"]);
+        assert_eq!(menu_order(&pages), [0, 2, 1]);
+    }
+
+    #[test]
+    fn a_dock_with_no_pages_or_one_has_nothing_to_sort() {
+        assert!(menu_order(&[]).is_empty());
+        assert_eq!(menu_order(&names(&["Dock"])), [0]);
+    }
 }
