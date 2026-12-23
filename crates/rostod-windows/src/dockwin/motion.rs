@@ -159,6 +159,8 @@ pub(super) fn auto_poll(hwnd: HWND) {
             || dockinput::is_open()
             || dockprefs::is_open()
             || dockabout::is_open()
+            || dockguide::is_open()
+            || dockupdate::is_open()
             || state.summon_until.is_some_and(|t| Instant::now() < t)
             // SAFETY: `GetAsyncKeyState` takes a virtual-key code and no pointers.
             || unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;

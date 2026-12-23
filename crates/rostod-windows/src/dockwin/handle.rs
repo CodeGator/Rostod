@@ -93,6 +93,19 @@ impl Handle {
     }
 
     /// Add an empty page and show it.
+    /// The name a new page would be given if the user did not choose one.
+    pub fn suggested_page_name(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.file.free_page_name())
+            .unwrap_or_default()
+    }
+
+    /// Add a page called `name` and show it. Nothing happens if the name is empty or taken.
+    pub fn add_page(&self, name: &str) {
+        self.edit(|s| s.file.add_page(name).is_some());
+    }
+
     pub fn new_page(&self) {
         self.edit(|s| {
             s.file.new_page();

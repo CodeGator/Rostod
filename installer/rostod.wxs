@@ -28,6 +28,9 @@
       <Directory Id="INSTALLFOLDER" Name="Rostod">
         <Component Id="MainExecutable" Guid="3243297E-FD37-4FC9-9C4F-20CE1ABD8A0C">
           <File Id="RostodExe" Source="$(var.BinDir)\rostod.exe" KeyPath="yes" />
+          <!-- Where Rostod is installed, so that a running copy can tell it is the installed one (and so may
+               update itself) and not a portable or development copy. -->
+          <RegistryValue Root="HKLM" Key="Software\CodeGator\Rostod" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
           <File Id="RostodIconFile" Source="$(var.AssetsDir)\rostod.ico" />
           <!-- Rostod's licence, and the notices MacDock's MIT licence requires to travel with the program. -->
           <File Id="LicenseFile" Source="$(var.RootDir)\LICENSE" />

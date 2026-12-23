@@ -2,7 +2,8 @@
 
 use rostod_core::apps;
 use rostod_windows::dockwin::Dock;
-use rostod_windows::{icon, icons, single, startup, taskbar, tray};
+use rostod_windows::updates::install::{self, AFTER, INSTALL};
+use rostod_windows::{icon, icons, notice, single, startup, taskbar, tray};
 
 fn main() {
     // `rostod.exe --scan` prints the discovered app index and exits.
@@ -67,6 +68,15 @@ fn main() {
         return;
     }
 
+    // `rostod.exe --install-update <job>` is the update's helper: a copy of this program, run from the temporary
+    // files, that waits for Rostod to close, installs the new version and starts it. It is never a dock.
+    if let Some(at) = std::env::args().position(|a| a == INSTALL) {
+        if let Some(job) = std::env::args().nth(at + 1) {
+            install::run_helper(std::path::Path::new(&job));
+        }
+        return;
+    }
+
     // One instance per session; a second launch brings the running dock forward.
     let guard = match single::acquire() {
         single::Acquired::Primary(guard) => guard,
@@ -79,6 +89,19 @@ fn main() {
     // A sign-in entry left by another copy — an install that moved, or a
     // development build, whose console would open at every login — is cleared.
     startup::forget_stale();
+
+    // Started again by the helper after an update: say so if it did not go well, and clear away what earlier
+    // updates left behind.
+    if let Some(at) = std::env::args().position(|a| a == AFTER) {
+        let said = std::env::args()
+            .nth(at + 1)
+            .and_then(|report| install::take_report(std::path::Path::new(&report)))
+            .and_then(|report| report.message());
+        if let Some(said) = said {
+            notice::show(said);
+        }
+    }
+    std::thread::spawn(install::tidy);
 
     // So the window, the tray and the Start entry share one identity.
     taskbar::set_process_app_id();

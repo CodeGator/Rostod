@@ -1,11 +1,28 @@
 //! The notification-area icon, and the message loop that keeps the process alive: left click brings the dock up,
 //! right click offers Open and Quit.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostQuitMessage, TranslateMessage, MSG,
+    DispatchMessageW, GetMessageW, PostQuitMessage, PostThreadMessageW, TranslateMessage, MSG,
+    WM_QUIT,
 };
+
+/// The thread whose message loop `run` is in, so another thread can end it.
+static LOOP_THREAD: AtomicU32 = AtomicU32::new(0);
+
+/// End `run`'s message loop from any thread, so that Rostod can close (to be updated, for instance).
+pub fn quit() {
+    let thread = LOOP_THREAD.load(Ordering::Acquire);
+    if thread != 0 {
+        // SAFETY: no pointers are passed; a thread that has gone makes the call fail, which does no harm.
+        let _ =
+            unsafe { PostThreadMessageW(thread, WM_QUIT, Default::default(), Default::default()) };
+    }
+}
 
 /// Show the icon and run this thread's message loop until Quit is chosen. `open` runs on a left click or
 /// "Open Rostod"; `quit` runs before the loop ends. Without an icon (the system refused one) the loop still runs,
@@ -54,6 +71,8 @@ pub fn run(open: impl Fn() + Send + Sync + 'static, quit: impl Fn() + Send + Syn
         }
     })));
 
+    // SAFETY: no arguments; this thread is the one `quit` posts to.
+    LOOP_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
     // SAFETY: `msg` outlives the calls, and this thread owns the message loop it pumps.
     unsafe {
         let mut msg = MSG::default();

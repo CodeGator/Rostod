@@ -55,17 +55,17 @@ const BODY_Y: f32 = 58.0;
 const PORTRAIT_PT: f32 = 128.0;
 const LIST_W: f32 = 196.0;
 const ROW_H: f32 = 26.0;
-const BAR_W: f32 = 6.0;
+pub(crate) const BAR_W: f32 = 6.0;
 
-const WHITE: (u8, u8, u8) = (244, 246, 250);
-const DIM: (u8, u8, u8) = (170, 178, 194);
+pub(crate) const WHITE: (u8, u8, u8) = (244, 246, 250);
+pub(crate) const DIM: (u8, u8, u8) = (170, 178, 194);
 const LINK: (u8, u8, u8) = (130, 200, 255);
 
 // ---------- what a tab says, laid out ----------
 
 /// What a click on a piece of text does.
 #[derive(Clone, Debug, PartialEq)]
-enum Action {
+pub(crate) enum Action {
     None,
     Link(String),
     /// Choose component number n.
@@ -74,24 +74,24 @@ enum Action {
 
 /// A line of text in place: top-left in px, its size, and what it is.
 #[derive(Clone, Debug)]
-struct Run {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    text: String,
-    font: Font,
-    rgb: (u8, u8, u8),
-    action: Action,
+pub(crate) struct Run {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+    pub(crate) text: String,
+    pub(crate) font: Font,
+    pub(crate) rgb: (u8, u8, u8),
+    pub(crate) action: Action,
 }
 
 /// A whole tab's text in place, and how tall it comes to.
 #[derive(Clone, Debug, Default)]
-struct Laid {
-    runs: Vec<Run>,
+pub(crate) struct Laid {
+    pub(crate) runs: Vec<Run>,
     /// Rows that can be chosen: top, height, which.
-    bands: Vec<(f32, f32, usize)>,
-    height: f32,
+    pub(crate) bands: Vec<(f32, f32, usize)>,
+    pub(crate) height: f32,
 }
 
 /// Text drawn already: by font, colour and words.
@@ -189,16 +189,16 @@ fn reflow(text: &str) -> String {
 }
 
 /// Builds a tab top to bottom.
-struct Flow {
+pub(crate) struct Flow {
     /// Room for text, in px.
     width: f32,
     scale: f32,
-    y: f32,
-    laid: Laid,
+    pub(crate) y: f32,
+    pub(crate) laid: Laid,
 }
 
 impl Flow {
-    fn new(width: f32, scale: f32) -> Flow {
+    pub(crate) fn new(width: f32, scale: f32) -> Flow {
         Flow {
             width,
             scale,
@@ -207,13 +207,13 @@ impl Flow {
         }
     }
 
-    fn gap(&mut self, points: f32) {
+    pub(crate) fn gap(&mut self, points: f32) {
         self.y += points * self.scale;
     }
 
     /// A paragraph, wrapped; `centre` puts each line in the middle of the width.
     #[allow(clippy::too_many_arguments)]
-    fn text(
+    pub(crate) fn text(
         &mut self,
         text: &str,
         points: f32,
@@ -254,7 +254,7 @@ impl Flow {
         self.laid.height = self.y;
     }
 
-    fn finish(mut self) -> Laid {
+    pub(crate) fn finish(mut self) -> Laid {
         self.laid.height = self.laid.height.max(self.y);
         self.laid
     }
@@ -262,13 +262,13 @@ impl Flow {
 
 // ---------- the credits ----------
 
-/// Someone credited: the name, a link for it or for a handle beside it, and what they did.
+/// Someone credited: the name, and a link for it or for a handle beside it. What they did is in the file but is not
+/// shown: a long list of names reads better without it.
 #[derive(Debug, PartialEq)]
 struct Credit<'a> {
     name: &'a str,
     url: Option<&'a str>,
     handle: Option<(&'a str, &'a str)>,
-    role: &'a str,
 }
 
 /// "[text](url)" as its text and address.
@@ -291,12 +291,8 @@ fn credit(line: &str) -> Option<Credit<'_>> {
         }
         None => (None, rest.strip_prefix(": ")?),
     };
-    Some(Credit {
-        name,
-        url,
-        handle,
-        role: role.trim(),
-    })
+    // the role must be there, for the line to be a credit, but it is not kept
+    (!role.trim().is_empty()).then_some(Credit { name, url, handle })
 }
 
 /// The groups of the list, each with its heading and the people in it. Comments are passed over.
@@ -414,12 +410,6 @@ fn contributors(width: f32, scale: f32) -> Laid {
                 .map_or(Action::None, |url| Action::Link(url.to_string()));
             let rgb = if action == Action::None { WHITE } else { LINK };
             f.text(who.shown(), 13.0, false, rgb, action, 0.0, false);
-            let said = if who.handle.is_some() {
-                format!("{}: {}", who.name, who.role)
-            } else {
-                who.role.to_string()
-            };
-            f.text(&said, 11.5, false, DIM, Action::None, 12.0, false);
             f.gap(3.0);
         }
     }
@@ -869,7 +859,7 @@ fn portrait(size: u32) -> Option<Bgra> {
 }
 
 /// `text` drawn in `font` and colour at (`x`, `y`) on `img`, remembered.
-fn ink(img: &mut Bgra, font: Font, rgb: (u8, u8, u8), text: &str, x: f32, y: f32) {
+pub(crate) fn ink(img: &mut Bgra, font: Font, rgb: (u8, u8, u8), text: &str, x: f32, y: f32) {
     INK.with(|c| {
         let mut c = c.borrow_mut();
         let art = c
@@ -1269,7 +1259,6 @@ mod tests {
         let who = credit(line).expect("a credit");
         assert_eq!(who.shown(), "@ann");
         assert_eq!(who.handle, Some(("@ann", "https://a.example")));
-        assert_eq!(who.role, "Bug reports: many");
         assert_eq!(
             credit("- **[Ann](https://a.example)**: Testing").map(|c| c.url),
             Some(Some("https://a.example"))
@@ -1296,7 +1285,22 @@ mod tests {
         let l = license(480.0, 1.0);
         assert!(l.height > 100.0);
         let c = contributors(480.0, 1.0);
-        assert!(c.runs.iter().any(|r| r.text.contains("Martin")));
+        // every person in the file is on the tab, as the name alone: nothing of what they did
+        let shown: Vec<&str> = c.runs.iter().map(|r| r.text.as_str()).collect();
+        let people: Vec<Credit> = credits(CONTRIBUTORS)
+            .into_iter()
+            .flat_map(|g| g.1)
+            .collect();
+        assert!(!people.is_empty());
+        for who in &people {
+            assert!(shown.contains(&who.shown()), "{}", who.name);
+        }
+        let heading = |r: &&str| r.chars().any(|c| c.is_alphabetic()) && *r == r.to_uppercase();
+        assert_eq!(
+            shown.iter().filter(|r| !heading(r)).count(),
+            people.len() + 1,
+            "the thank-you line and one line a person, and no roles"
+        );
         assert!(
             c.runs.iter().all(|r| r.x + r.w <= 481.0),
             "no line runs past the width"

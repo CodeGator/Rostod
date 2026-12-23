@@ -2,10 +2,12 @@
 
 pub mod context;
 pub mod dockabout;
+pub mod dockguide;
 pub mod dockinput;
 pub mod dockmenu;
 pub mod dockpaint;
 pub mod dockprefs;
+pub mod dockupdate;
 pub mod dockwin;
 pub mod glass;
 pub mod hotkey;
@@ -20,5 +22,6 @@ pub mod startup;
 pub mod taskbar;
 pub mod text;
 pub mod tray;
+pub mod updates;
 pub mod wallpaper;
 pub mod watch;

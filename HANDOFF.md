@@ -25,8 +25,17 @@ How it is built:
   current), `menus.rs`, `motion.rs` (scrolling, animation, auto-hide), `drag.rs` (reordering by dragging along the row, and
   the OLE drag off the dock via `SHDoDragDrop`; not yet tested by hand), `appbar.rs`, `shortcut.rs` and `present.rs`.
 - The popups are layered windows on the same thread, with glass from `dockmenu::glass_panel`:
-  `dockmenu` (menus), `dockinput` (rename box), `dockprefs` (preferences), `dockabout` (About).
+  `dockmenu` (menus), `dockinput` (rename box), `dockprefs` (preferences), `dockabout` (About), `dockupdate` (Check for updates, which draws what `updates/` does), `dockguide` (the user guide, modelled on Dunbrec's; its text is a
+  const in the file and is to be kept in step with the dock, and a test checks it names every menu entry and setting).
   They close when anything else is activated or the dock is clicked.
+- `rostod-windows/src/updates/` is updating, taken from Dunbrec: `mod.rs` (asking GitHub for the latest release; the
+  `Check` that `dockupdate` shows), `download.rs` (the installer, checked against `SHA256SUMS.txt`, over HTTPS from this
+  repository's releases only), `install.rs` (the helper: a copy of `rostod.exe` run as `--install-update <job>` from the
+  temporary files, which waits for Rostod to close, runs `msiexec /passive`, and starts Rostod with `--after-update
+  <report>`), and `http.rs` (a small client over WinHTTP, so no TLS library is added). Only a copy the MSI installed
+  (it writes `HKLM\Software\CodeGator\Rostod\InstallFolder`) offers Update now. The live tests are `#[ignore]`: run
+  `cargo test -p rostod-windows -- --ignored` to ask the real GitHub. Not yet tried end to end: the update from one
+  installed version to the next.
 - `rostod-core/src/dock.rs` is the data and the file format (`%APPDATA%\Rostod\dock`, or
   `...\Rostod\dev\dock` for a build run from `target`): pages, apps, and the preferences. The
   first page is always "Dock" and cannot be renamed or deleted.

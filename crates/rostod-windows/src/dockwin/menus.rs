@@ -87,6 +87,8 @@ pub(super) fn page_menu() {
 pub(super) const ADD_APP: u32 = 3;
 pub(super) const RENAME_PAGE: u32 = 4;
 pub(super) const PREFERENCES: u32 = 5;
+pub(super) const USER_GUIDE: u32 = 6;
+pub(super) const CHECK_UPDATES: u32 = 8;
 pub(super) const ABOUT: u32 = 7;
 pub(super) const APP_BASE: u32 = 1000;
 /// Most apps shown in one menu; more go on to a "More" row, since a menu does not scroll.
@@ -103,11 +105,13 @@ pub(super) fn dock_menu() {
         items: vec![
             Item::new(ADD_APP, "Add app\u{2026}"),
             Item::separator(),
-            Item::new(NEW_PAGE, "New page"),
+            Item::new(NEW_PAGE, "New page\u{2026}"),
             Item::new(RENAME_PAGE, "Rename page\u{2026}").enabled(current > 0),
             Item::new(DELETE_PAGE, "Delete this page").enabled(current > 0),
             Item::separator(),
             Item::new(PREFERENCES, "Preferences\u{2026}"),
+            Item::new(CHECK_UPDATES, "Check for updates\u{2026}"),
+            Item::new(USER_GUIDE, "User guide\u{2026}"),
             Item::new(ABOUT, "About Rostod\u{2026}"),
         ],
         scale,
@@ -115,14 +119,32 @@ pub(super) fn dock_menu() {
         work,
         on_pick: Box::new(move |id| match id {
             ADD_APP => letter_menu(),
-            NEW_PAGE => handle.new_page(),
+            NEW_PAGE => new_page(),
             RENAME_PAGE => rename_page(),
             DELETE_PAGE => handle.delete_current_page(),
             PREFERENCES => preferences(),
+            CHECK_UPDATES => updates_menu(),
+            USER_GUIDE => guide_menu(),
             ABOUT => about_menu(),
             _ => {}
         }),
     });
+}
+
+/// Check for updates: the window asks GitHub for the latest release, centred on the screen the dock is on.
+pub(super) fn updates_menu() {
+    let Some((_, scale, work, _)) = menu_context(item_of(Slot::Menu)) else {
+        return;
+    };
+    dockupdate::show(dockupdate::Request { scale, work });
+}
+
+/// The user guide, centred on the screen the dock is on.
+pub(super) fn guide_menu() {
+    let Some((_, scale, work, _)) = menu_context(item_of(Slot::Menu)) else {
+        return;
+    };
+    dockguide::show(dockguide::Request { scale, work });
 }
 
 /// About Rostod: the tabbed dialog, centred on the screen the dock is on.
@@ -152,6 +174,22 @@ pub(super) fn preferences() {
             });
             handle.set_prefs(prefs);
         }),
+    });
+}
+
+/// Ask for the name of a page to add. Esc adds nothing.
+pub(super) fn new_page() {
+    let Some((anchor, scale, work, handle)) = menu_context(item_of(Slot::Menu)) else {
+        return;
+    };
+    dockinput::show(dockinput::Request {
+        title: "New page".to_string(),
+        initial: handle.suggested_page_name(),
+        max: list_file::MAX_NAME,
+        scale,
+        anchor,
+        work,
+        on_done: Box::new(move |name| handle.add_page(&name)),
     });
 }
 

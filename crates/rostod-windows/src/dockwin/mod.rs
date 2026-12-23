@@ -50,10 +50,12 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::context;
 use crate::dockabout;
+use crate::dockguide;
 use crate::dockinput;
 use crate::dockmenu::{self, Anchor, Item};
 use crate::dockpaint::{self, Layout, BOTTOM};
 use crate::dockprefs;
+use crate::dockupdate;
 use crate::glass::Bgra;
 use crate::icons::{self, Pixels};
 use crate::log;
@@ -537,6 +539,7 @@ unsafe extern "system" fn proc(
             dockinput::close();
             dockprefs::close();
             dockabout::close();
+            dockguide::close();
             let (x, y) = client_xy(lparam);
             let item = item_at(x, y);
             STATE.with(|s| {

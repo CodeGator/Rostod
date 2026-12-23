@@ -108,6 +108,19 @@ impl Prefs {
     }
 }
 
+/// A page name as it is kept: control characters dropped, trimmed, at most [`MAX_NAME`] characters.
+fn clean_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_NAME)
+        .collect();
+    name.trim_end().to_string()
+}
+
 /// The default page: always there, always first, always called this, and it can be neither renamed nor deleted.
 /// A new dock starts with it, and an old flat list is put on it.
 pub const FIRST_PAGE: &str = "Dock";
@@ -196,16 +209,25 @@ impl Dock {
         true
     }
 
-    /// Add an empty page with a name that is not taken, show it, and say where it is.
-    pub fn new_page(&mut self) -> usize {
+    /// A name for a new page that is not taken: "Page 2", "Page 3" and so on.
+    pub fn free_page_name(&self) -> String {
         let mut n = self.pages.len() + 1;
-        let name = loop {
+        loop {
             let name = format!("Page {n}");
             if !self.pages.iter().any(|t| t.name == name) {
-                break name;
+                return name;
             }
             n += 1;
-        };
+        }
+    }
+
+    /// Add an empty page with a name that is not taken, show it, and say where it is.
+    pub fn new_page(&mut self) -> usize {
+        let name = self.free_page_name();
+        self.push_page(name)
+    }
+
+    fn push_page(&mut self, name: String) -> usize {
         self.pages.push(Page {
             name,
             apps: Vec::new(),
@@ -214,20 +236,23 @@ impl Dock {
         self.current
     }
 
+    /// Add an empty page called `name` (cleaned as a rename's is), show it, and say where it is. None (and no
+    /// change) if that leaves no name, or another page has it.
+    #[must_use = "None means nothing changed, so there is nothing to save"]
+    pub fn add_page(&mut self, name: &str) -> Option<usize> {
+        let name = clean_name(name);
+        if name.is_empty() || self.pages.iter().any(|p| p.name == name) {
+            return None;
+        }
+        Some(self.push_page(name))
+    }
+
     /// Give page `page` a new name (not the first, which is always [`FIRST_PAGE`]): trimmed, with control characters dropped, at most [`MAX_NAME`] characters.
     /// False (and no change) if that leaves nothing, the page is not there, another page has the name, or the
     /// name is the one it has.
     #[must_use = "false means nothing changed, so there is nothing to save"]
     pub fn rename_page(&mut self, page: usize, name: &str) -> bool {
-        let name: String = name
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect::<String>()
-            .trim()
-            .chars()
-            .take(MAX_NAME)
-            .collect();
-        let name = name.trim_end().to_string();
+        let name = clean_name(name);
         if name.is_empty()
             || page == 0
             || page >= self.pages.len()
@@ -562,6 +587,27 @@ mod tests {
         dock.pages[3].name = "Page 5".into();
         let j = dock.new_page();
         assert_ne!(dock.pages[j].name, "Page 5", "a taken name is skipped");
+    }
+
+    #[test]
+    fn a_page_can_be_added_under_a_name_the_user_chose() {
+        let mut dock = sample();
+        let before = dock.pages.len();
+        let i = dock.add_page("  Games\t ").expect("a free name");
+        assert_eq!(
+            (i, dock.current, dock.pages[i].name.as_str()),
+            (before, before, "Games")
+        );
+        assert!(dock.pages[i].apps.is_empty());
+        assert_eq!(dock.add_page("Games"), None, "a taken name");
+        assert_eq!(
+            dock.add_page(FIRST_PAGE),
+            None,
+            "the first page's name is taken"
+        );
+        assert_eq!(dock.add_page("  \t"), None, "nothing left of it");
+        assert_eq!(dock.pages.len(), before + 1);
+        assert_eq!(dock.free_page_name(), "Page 5");
     }
 
     #[test]

@@ -16,6 +16,27 @@ and groups them into named pages. It follows your Start menu, so there is nothin
   <a href="#building"><img alt="Build from source" height="40" src="https://img.shields.io/badge/Build%20from%20source-16222c?style=for-the-badge"></a>
 </p>
 
+## Screenshots
+
+<p align="center">
+  <img alt="The dock, with the launcher, the menu button and seven apps" src="docs/images/dock.png">
+</p>
+
+<table>
+  <tr>
+    <td align="center"><img alt="The page menu" src="docs/images/pages.png"><br><sub>Pages</sub></td>
+    <td align="center"><img alt="The dock's menu" src="docs/images/menu.png"><br><sub>The dock's menu</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img alt="An app's menu" src="docs/images/app-menu.png"><br><sub>An app's menu</sub></td>
+    <td align="center"><img alt="Preferences" src="docs/images/preferences.png"><br><sub>Preferences</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img alt="The user guide" src="docs/images/user-guide.png"><br><sub>User guide</sub></td>
+    <td align="center"><img alt="Check for updates" src="docs/images/check-for-updates.png"><br><sub>Check for updates</sub></td>
+  </tr>
+</table>
+
 ## Using the dock
 
 - **Pages.** Apps live on named pages. The first page is always "Dock"; it can't be renamed or
@@ -34,6 +55,11 @@ and groups them into named pages. It follows your Start menu, so there is nothin
 - **Summon it.** Press the summon shortcut (`ctrl+alt+space` by default), launch Rostod a second
   time, or click its tray icon. The dock comes out of hiding for 5 seconds and opens the page menu.
   If another program already holds the shortcut, Preferences says "Taken: pick another".
+- **Updates.** Choose Check for updates… in the dock's menu. An installed Rostod can download the
+  new installer (checked against the release's SHA-256), close, install it and start again; any other
+  copy is offered the release's page. Nothing is asked of GitHub until you choose it.
+- **User guide.** Open the dock's menu and choose User guide… for the guide built into the program.
+  Keep it in step with the dock: it is `crates/rostod-windows/src/dockguide.rs`.
 - **Tray.** Rostod lives in the tray for the whole session. Only one copy runs at a time.
 
 ### Preferences
