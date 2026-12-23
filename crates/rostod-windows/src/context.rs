@@ -51,16 +51,17 @@ pub fn open_location(entry: &AppEntry) -> bool {
     run("explorer.exe", &[format!("/select,{}", path.display())])
 }
 
-/// Launch the shortcut through the elevated shell; Windows shows the UAC prompt.
+/// Launch the shortcut elevated; Windows shows the UAC prompt. False if the shell did not take the request
+/// (including a declined prompt).
 pub fn run_as_admin(entry: &AppEntry) -> bool {
     let Target::Shortcut(path) = &entry.target else {
         return false;
     };
-    let script = format!(
-        "Start-Process -FilePath '{}' -Verb RunAs",
-        path.display().to_string().replace('\'', "''")
-    );
-    powershell(&script)
+    let verb = HSTRING::from("runas");
+    let file = HSTRING::from(path.as_os_str());
+    // SAFETY: both strings outlive the call, and a null window, parameters and directory are allowed.
+    let result = unsafe { ShellExecuteW(None, &verb, &file, None, None, SW_SHOWNORMAL) };
+    result.0 as isize > 32
 }
 
 /// Open a web address in the default browser.
@@ -69,20 +70,6 @@ pub fn open_url(url: &str) -> bool {
     let file = HSTRING::from(url);
     let result = unsafe { ShellExecuteW(None, &verb, &file, None, None, SW_SHOWNORMAL) };
     result.0 as isize > 32
-}
-
-/// Run a PowerShell snippet without a console flashing up.
-fn powershell(script: &str) -> bool {
-    run(
-        "powershell.exe",
-        &[
-            "-NoProfile".to_string(),
-            "-WindowStyle".to_string(),
-            "Hidden".to_string(),
-            "-Command".to_string(),
-            script.to_string(),
-        ],
-    )
 }
 
 fn run(program: &str, args: &[String]) -> bool {

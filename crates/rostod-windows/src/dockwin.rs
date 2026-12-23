@@ -179,23 +179,66 @@ struct Shared {
     /// Every app the dock knows how to launch and draw: the Start menu's shortcuts, Store apps once they are found,
     /// and anything added from outside.
     known: Vec<AppEntry>,
+    /// The dock file exists but could not be read: it is left alone, and saves go to `dock.new`.
+    unreadable: bool,
 }
 
 fn list_path() -> Option<std::path::PathBuf> {
     Some(paths::roaming_dir()?.join("dock"))
 }
 
-fn load_file() -> DockFile {
-    list_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|text| list_file::parse(&text))
-        .unwrap_or_default()
+/// The saved dock, and whether the file was there but could not be read.
+///
+/// A file that is missing is a fresh dock. One that exists but will not open (a sharing violation from a
+/// scanner or sync tool, a bad sector) must never be taken for a fresh one: the next save would replace the
+/// user's pages with an empty list.
+fn load_file() -> (DockFile, bool) {
+    let Some(path) = list_path() else {
+        return (DockFile::default(), false);
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => (list_file::parse(&String::from_utf8_lossy(&bytes)), false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (DockFile::default(), false),
+        Err(_) => (DockFile::default(), true),
+    }
 }
 
-fn save_file(file: &DockFile) {
-    let Some(path) = list_path() else { return };
+/// Where a save goes: the file itself, or `dock.new` while the real one is unreadable, so it is left alone.
+fn save_path(unreadable: bool) -> Option<std::path::PathBuf> {
+    let path = list_path()?;
+    Some(if unreadable {
+        path.with_extension("new")
+    } else {
+        path
+    })
+}
+
+/// Keep the file about to be replaced as `dock.bak` (and, once per version, `dock.<version>.bak`), in the
+/// local folder, so a bad write can be undone by copying one back.
+fn back_up(path: &std::path::Path) {
+    if !path.is_file() {
+        return;
+    }
+    let Some(dir) = paths::local_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::copy(path, dir.join("dock.bak"));
+    let versioned = dir.join(format!("dock.{}.bak", env!("CARGO_PKG_VERSION")));
+    if !versioned.exists() {
+        let _ = std::fs::copy(path, versioned);
+    }
+}
+
+fn save_file(file: &DockFile, unreadable: bool) {
+    let Some(path) = save_path(unreadable) else {
+        return;
+    };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
+    }
+    if !unreadable {
+        back_up(&path);
     }
     // Written beside the file and moved over it, so a crash cannot leave half a file.
     let temp = path.with_extension("tmp");
@@ -340,7 +383,7 @@ impl Handle {
             .map(|mut s| {
                 let changed = change(&mut s);
                 if changed {
-                    save_file(&s.file);
+                    save_file(&s.file, s.unreadable);
                 }
                 changed
             })
@@ -411,10 +454,12 @@ pub struct Dock {
 impl Dock {
     /// Start the window's thread; the dock shows as soon as it is up.
     pub fn start() -> Dock {
+        let (file, unreadable) = load_file();
         let handle = Handle {
             shared: Arc::new(Mutex::new(Shared {
-                file: load_file(),
+                file,
                 known: Vec::new(),
+                unreadable,
             })),
             hwnd: Arc::new(AtomicIsize::new(0)),
         };
@@ -1934,6 +1979,15 @@ pub(crate) fn present(hwnd: HWND, image: &Bgra, (x, y): (i32, i32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_dock_file_is_never_the_save_target() {
+        let real = save_path(false).expect("a profile folder");
+        let spare = save_path(true).expect("a profile folder");
+        assert_eq!(real.file_name().unwrap(), "dock");
+        assert_eq!(spare.file_name().unwrap(), "dock.new");
+        assert_eq!(real.parent(), spare.parent());
+    }
 
     #[test]
     fn a_dropped_file_becomes_an_app_keyed_by_its_path() {
