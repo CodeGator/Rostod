@@ -38,6 +38,8 @@ const SOURCE: (&str, &str) = (
 );
 /// Rostod's own license (the MIT License).
 const MIT: &str = include_str!("../../../LICENSE");
+/// The notices (and licences) of the projects Rostod includes work from.
+const NOTICES: &str = include_str!("../../../THIRD-PARTY-NOTICES.md");
 /// Who made Rostod: the list the Contributors tab shows.
 const CONTRIBUTORS: &str = include_str!("../../../CONTRIBUTORS.md");
 /// CodeGator's portrait, drawn on the Application tab.
@@ -427,7 +429,63 @@ fn contributors(width: f32, scale: f32) -> Laid {
 fn license(width: f32, scale: f32) -> Laid {
     let mut f = Flow::new(width, scale);
     f.text(&reflow(MIT), 12.0, false, WHITE, Action::None, 0.0, false);
+    f.gap(18.0);
+    notices(&mut f);
     f.finish()
+}
+
+/// The third-party notices, below Rostod's own licence: headings in bold, web addresses as links, and the rest
+/// as paragraphs.
+fn notices(f: &mut Flow) {
+    fn flush(f: &mut Flow, block: &mut String) {
+        if !block.trim().is_empty() {
+            f.text(
+                &reflow(block.trim_end()),
+                12.0,
+                false,
+                WHITE,
+                Action::None,
+                0.0,
+                false,
+            );
+            f.gap(8.0);
+        }
+        block.clear();
+    }
+    let mut block = String::new();
+    for line in NOTICES.replace("\r\n", "\n").lines() {
+        if line.starts_with('#') {
+            flush(f, &mut block);
+            let heading = line.trim_start_matches('#').trim();
+            f.text(
+                &heading.to_uppercase(),
+                12.0,
+                true,
+                WHITE,
+                Action::None,
+                0.0,
+                false,
+            );
+            f.gap(4.0);
+        } else if line.starts_with("https://") {
+            flush(f, &mut block);
+            let url = line.trim();
+            f.text(
+                url,
+                12.0,
+                false,
+                LINK,
+                Action::Link(url.to_string()),
+                0.0,
+                false,
+            );
+            f.gap(6.0);
+        } else {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    flush(f, &mut block);
 }
 
 /// The components that match what was typed.
@@ -1164,6 +1222,41 @@ mod tests {
         assert_eq!(
             reflow(text),
             "MIT License\n\nPermission is hereby granted, free of charge, to any person\n\n  - one\n  - two"
+        );
+    }
+
+    #[test]
+    fn the_licence_tab_carries_the_notice_macdock_s_licence_requires() {
+        // the MIT terms: the copyright and permission notice go with the work that came from it
+        assert!(NOTICES.contains("Copyright (c) 2026 Jayson Christopher Lim"));
+        assert!(NOTICES.contains("Permission is hereby granted, free of charge"));
+        assert!(NOTICES.contains("copies or substantial portions of the Software."));
+
+        let laid = license(600.0, 1.0);
+        let shown: String = laid
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            shown.contains("Jayson Christopher Lim"),
+            "the notice is on the tab"
+        );
+        assert!(
+            shown.contains("MacDock".to_uppercase().as_str()),
+            "under its heading"
+        );
+        assert!(
+            laid.runs.iter().any(|r| matches!(
+                &r.action,
+                Action::Link(url) if url == "https://github.com/GodrezJr2/MacDock"
+            )),
+            "and its address is a link"
+        );
+        assert!(
+            shown.contains("Copyright (c) 2026 CodeGator"),
+            "above Rostod's own licence"
         );
     }
 

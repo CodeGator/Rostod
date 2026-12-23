@@ -127,6 +127,15 @@ A build that came out of a `target` folder — a debug build, a release build st
 or a test — uses `%APPDATA%\Rostod\dev\dock` instead, so working on Rostod never touches the copy
 you run. For the same reason, "Start at sign-in" does nothing from such a build.
 
+## Acknowledgements
+
+Rostod's liquid-glass dock is ported from [MacDock](https://github.com/GodrezJr2/MacDock) by Jayson
+Christopher Lim (MIT licence). Its look, its magnification and animation rates, and the way it captures
+the wallpaper behind the dock follow MacDock's. The licence text is in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which also ships with the installer and the portable
+ZIP and is shown under About Rostod > LICENSE. The crates Rostod is built from are listed under About
+Rostod > OPEN SOURCE.
+
 ## Feedback and contributing
 
 The most useful help is to try Rostod with your own Start layout and report what goes wrong on the

@@ -34,6 +34,7 @@ wix build installer\rostod.wxs -arch x64 `
     -d "Manufacturer=$Manufacturer" `
     -d "BinDir=$(Join-Path $root 'target\release')" `
     -d "AssetsDir=$(Join-Path $root 'assets')" `
+    -d "RootDir=$root" `
     -o $msi
 if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 Write-Host "Done: $msi"
