@@ -103,7 +103,7 @@ impl Default for Prefs {
 impl Prefs {
     /// `width` held to the allowed range and to whole steps.
     pub fn clamp_width(width: u32) -> u32 {
-        let stepped = (width + WIDTH_STEP / 2) / WIDTH_STEP * WIDTH_STEP;
+        let stepped = width.saturating_add(WIDTH_STEP / 2) / WIDTH_STEP * WIDTH_STEP;
         stepped.clamp(MIN_WIDTH, MAX_WIDTH)
     }
 }
@@ -457,6 +457,14 @@ mod tests {
     }
 
     #[test]
+    fn a_width_at_the_edge_of_the_number_is_still_the_widest() {
+        assert_eq!(Prefs::clamp_width(u32::MAX), MAX_WIDTH);
+        assert_eq!(Prefs::clamp_width(u32::MAX - 1), MAX_WIDTH);
+        assert_eq!(parse("width=4294967295\n").prefs.width, MAX_WIDTH);
+        assert_eq!(Prefs::clamp_width(0), MIN_WIDTH);
+    }
+
+    #[test]
     fn a_page_is_renamed_to_a_clean_free_name() {
         let mut dock = Dock::default();
         dock.new_page();
@@ -519,5 +527,154 @@ mod tests {
         let dock = parse("page=A\npage=Dock\napp=k\n");
         assert_eq!(dock.pages[0].name, "Dock");
         assert_eq!(dock.pages[0].apps, vec!["k"], "its apps went with it");
+    }
+}
+
+/// Properties that must hold for any text and any sequence of edits, not just the examples above.
+#[cfg(test)]
+mod properties {
+    use std::collections::HashSet;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// What every dock must satisfy, however it was made.
+    fn assert_sound(dock: &Dock) {
+        assert!(!dock.pages.is_empty(), "there is always a page");
+        assert_eq!(
+            dock.pages[0].name, FIRST_PAGE,
+            "the first page is the Dock page"
+        );
+        assert!(dock.current < dock.pages.len(), "the shown page exists");
+        let names: HashSet<&str> = dock.pages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names.len(), dock.pages.len(), "page names are unique");
+        assert!(
+            dock.pages.iter().all(|p| !p.name.is_empty()),
+            "no unnamed page"
+        );
+        for page in &dock.pages {
+            let keys: HashSet<&str> = page.apps.iter().map(String::as_str).collect();
+            assert_eq!(keys.len(), page.apps.len(), "an app is on a page once");
+            assert!(page.apps.iter().all(|k| !k.is_empty()), "no empty app key");
+        }
+        assert!((MIN_WIDTH..=MAX_WIDTH).contains(&dock.prefs.width));
+    }
+
+    /// A line the file format knows, or does not, with arbitrary text after it.
+    fn line() -> impl Strategy<Value = String> {
+        (
+            prop::sample::select(vec![
+                "page=",
+                "tab=",
+                "app=",
+                "current=",
+                "width=",
+                "edge=",
+                "autohide=",
+                "reserve=",
+                "monitor=",
+                "hotkey=",
+                "",
+                "# ",
+                "future=",
+            ]),
+            "[ -~\\t]{0,10}",
+        )
+            .prop_map(|(key, rest)| format!("{key}{rest}"))
+    }
+
+    fn file_text() -> impl Strategy<Value = String> {
+        (prop::collection::vec(line(), 0..30), prop::bool::ANY)
+            .prop_map(|(lines, crlf)| lines.join(if crlf { "\r\n" } else { "\n" }))
+    }
+
+    /// One edit a user can make.
+    #[derive(Clone, Debug)]
+    enum Edit {
+        NewPage,
+        Rename(usize, String),
+        Delete(usize),
+        Add(usize, String),
+        Remove(usize, String),
+    }
+
+    fn edit() -> impl Strategy<Value = Edit> {
+        let key = "[a-c]{1,2}";
+        prop_oneof![
+            Just(Edit::NewPage),
+            (0usize..6, "\\PC{0,40}").prop_map(|(p, n)| Edit::Rename(p, n)),
+            (0usize..6).prop_map(Edit::Delete),
+            (0usize..6, key).prop_map(|(p, k)| Edit::Add(p, k)),
+            (0usize..6, key).prop_map(|(p, k)| Edit::Remove(p, k)),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn any_text_parses_to_a_sound_dock(text in "\\PC{0,300}") {
+            assert_sound(&parse(&text));
+        }
+
+        #[test]
+        fn any_file_like_text_parses_to_a_sound_dock(text in file_text()) {
+            assert_sound(&parse(&text));
+        }
+
+        #[test]
+        fn what_is_saved_is_what_comes_back(text in file_text()) {
+            let dock = parse(&text);
+            prop_assert_eq!(parse(&render(&dock)), dock);
+        }
+
+        #[test]
+        fn edits_never_break_the_dock(edits in prop::collection::vec(edit(), 0..40)) {
+            let mut dock = Dock::default();
+            for edit in edits {
+                match edit {
+                    Edit::NewPage => {
+                        let at = dock.new_page();
+                        prop_assert_eq!(at, dock.current);
+                    }
+                    Edit::Rename(page, name) => {
+                        if dock.rename_page(page, &name) {
+                            let now = &dock.pages[page].name;
+                            prop_assert!(now.chars().count() <= MAX_NAME);
+                            prop_assert!(!now.chars().any(char::is_control));
+                            prop_assert!(page != 0, "the first page is never renamed");
+                        }
+                    }
+                    Edit::Delete(page) => {
+                        let before = dock.pages.len();
+                        if dock.delete_page(page) {
+                            prop_assert_eq!(dock.pages.len(), before - 1);
+                            prop_assert!(page != 0, "the first page is never deleted");
+                        }
+                    }
+                    Edit::Add(page, key) => {
+                        let _ = dock.add(page, &key);
+                    }
+                    Edit::Remove(page, key) => {
+                        let _ = dock.remove(page, &key);
+                        if let Some(p) = dock.pages.get(page) {
+                            prop_assert!(!p.apps.contains(&key));
+                        }
+                    }
+                }
+                assert_sound(&dock);
+            }
+            // and whatever the edits made survives the file
+            prop_assert_eq!(parse(&render(&dock)), dock);
+        }
+
+        #[test]
+        fn the_width_is_always_a_step_inside_its_range(
+            width in prop_oneof![any::<u32>(), (u32::MAX - 8)..=u32::MAX]
+        ) {
+            let clamped = Prefs::clamp_width(width);
+            prop_assert!((MIN_WIDTH..=MAX_WIDTH).contains(&clamped));
+            prop_assert_eq!(clamped % WIDTH_STEP, 0);
+            prop_assert_eq!(Prefs::clamp_width(clamped), clamped);
+        }
     }
 }

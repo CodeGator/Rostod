@@ -583,4 +583,174 @@ mod tests {
         assert_eq!(first, second);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    fn entry(name: &str) -> AppEntry {
+        AppEntry {
+            name: name.to_string(),
+            name_lower: name.to_lowercase(),
+            key: format!("k:{name}"),
+            folder: None,
+            target: Target::Aumid(name.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_search_matches_letters_in_order_and_nothing_else() {
+        assert_eq!(
+            fuzzy_score("notepad", ""),
+            Some(0.0),
+            "no search matches all"
+        );
+        assert!(fuzzy_score("notepad", "ntpd").is_some());
+        assert!(fuzzy_score("notepad", "dpn").is_none(), "out of order");
+        assert!(fuzzy_score("notepad", "x").is_none());
+        assert!(
+            fuzzy_score("ab", "abc").is_none(),
+            "more letters than the name has"
+        );
+        assert!(fuzzy_score("", "a").is_none());
+        assert!(
+            fuzzy_score("visual studio", "VS").is_some(),
+            "the search is case-blind"
+        );
+        assert_eq!(
+            fuzzy_score("a b", "a b"),
+            fuzzy_score("a b", "ab"),
+            "spaces in the search are skipped"
+        );
+    }
+
+    #[test]
+    fn a_better_match_scores_higher() {
+        let score = |hay: &str, needle: &str| fuzzy_score(hay, needle).unwrap();
+        assert!(
+            score("notepad", "note") > score("a n o t e", "note"),
+            "a run beats scattered letters"
+        );
+        assert!(
+            score("visual studio", "vs") > score("avasts", "vs"),
+            "word starts beat the middle"
+        );
+        assert!(
+            score("note", "note") > score("note pad plus plus", "note"),
+            "shorter wins a tie"
+        );
+    }
+
+    #[test]
+    fn a_name_is_filed_under_the_first_category_that_matches() {
+        assert_eq!(Category::of("Visual Studio Code"), Category::Developer);
+        assert_eq!(
+            Category::of("POWERSHELL 7"),
+            Category::Developer,
+            "case is ignored"
+        );
+        assert_eq!(Category::of("Zyxwv Quux"), Category::Other);
+        assert_eq!(Category::of(""), Category::Other);
+        assert_eq!(Category::of("Zyxwv").label(), "Other");
+        assert_eq!(entry("Visual Studio").category(), Category::Developer);
+    }
+
+    #[test]
+    fn noise_is_told_from_apps() {
+        for noise in [
+            "Uninstall Foo",
+            "Foo README",
+            "foo HELP",
+            "Release Notes",
+            "Foo Changelog",
+        ] {
+            assert!(is_noise(noise), "{noise}");
+        }
+        for app in ["Notepad", "Visual Studio Code", "Calculator"] {
+            assert!(!is_noise(app), "{app}");
+        }
+    }
+
+    #[test]
+    fn a_list_is_sorted_without_regard_to_case_and_keeps_one_of_each_name() {
+        let list = merge(
+            vec![entry("zeta"), entry("Alpha")],
+            vec![entry("ALPHA"), entry("beta"), entry("alpha")],
+        );
+        let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert_eq!(names[1..], ["beta", "zeta"]);
+        assert!(names[0].eq_ignore_ascii_case("alpha"));
+        assert!(merge(Vec::new(), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn an_app_names_itself_the_way_the_shell_and_the_icon_cache_need() {
+        let store = AppEntry {
+            target: Target::Aumid("Pkg!App".to_string()),
+            ..entry("Store App")
+        };
+        assert_eq!(store.parsing_name(), r"shell:AppsFolder\Pkg!App");
+        assert_eq!(store.target_label(), "apps:Pkg!App");
+        assert_eq!(store.stamp(), 0, "a Store app has no file to date");
+
+        let missing = AppEntry {
+            target: Target::Shortcut(PathBuf::from(r"C:\no\such\Thing.lnk")),
+            ..entry("Thing")
+        };
+        assert_eq!(missing.parsing_name(), r"C:\no\such\Thing.lnk");
+        assert_eq!(missing.stamp(), 0, "a shortcut that is gone has no date");
+    }
+
+    #[test]
+    fn a_start_menu_tree_is_read_into_apps_with_their_folders() {
+        let dir = scratch("collect");
+        std::fs::write(dir.join("Top.lnk"), b"x").unwrap();
+        std::fs::write(dir.join("Vendor").join("Tool.LNK"), b"x").unwrap();
+        std::fs::write(dir.join("Vendor").join("Uninstall Tool.lnk"), b"x").unwrap();
+        std::fs::write(dir.join("Vendor").join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join("Vendor").join(".lnk"), b"x").unwrap();
+        std::fs::create_dir_all(dir.join("Vendor").join("Deeper")).unwrap();
+        std::fs::write(dir.join("Vendor").join("Deeper").join("Inner.url"), b"x").unwrap();
+
+        let mut found = Vec::new();
+        collect(&dir, 0, &mut found, None);
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        let seen: Vec<(&str, Option<&str>)> = found
+            .iter()
+            .map(|e| (e.name.as_str(), e.folder.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("Inner", Some("Vendor")),
+                ("Tool", Some("Vendor")),
+                ("Top", None)
+            ],
+            "noise, other files and a nameless shortcut are left out; the folder is the first level"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_limit_is_not_followed() {
+        let dir = scratch("deep");
+        let mut at = dir.clone();
+        for level in 0..(MAX_DEPTH + 3) {
+            at = at.join(format!("d{level}"));
+        }
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("Far.lnk"), b"x").unwrap();
+        let mut found = Vec::new();
+        collect(&dir, 0, &mut found, None);
+        assert!(found.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_gives_no_apps() {
+        let mut found = Vec::new();
+        collect(Path::new(r"C:\no\such\rostod\folder"), 0, &mut found, None);
+        assert!(found.is_empty());
+        assert_eq!(
+            fingerprint(&[PathBuf::from(r"C:\no\such\rostod\folder")]),
+            fingerprint(&[])
+        );
+    }
 }
