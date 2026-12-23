@@ -174,3 +174,73 @@ fn cursor() -> Option<Monitor> {
         info(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(device: &str, primary: bool) -> Monitor {
+        Monitor {
+            device: device.to_string(),
+            primary,
+            work: WorkArea {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1040,
+            },
+            scale: 1.25,
+        }
+    }
+
+    fn two() -> Vec<Monitor> {
+        vec![
+            monitor(r"\\.\DISPLAY2", false),
+            monitor(r"\\.\DISPLAY1", true),
+        ]
+    }
+
+    #[test]
+    fn the_primary_choice_finds_the_primary_whatever_its_place_in_the_list() {
+        assert_eq!(
+            resolve(&two(), &MonitorChoice::Primary).unwrap().device,
+            r"\\.\DISPLAY1"
+        );
+    }
+
+    #[test]
+    fn a_named_display_is_found_without_regard_to_case() {
+        let choice = MonitorChoice::Device(r"\\.\display2".to_string());
+        assert_eq!(resolve(&two(), &choice).unwrap().device, r"\\.\DISPLAY2");
+    }
+
+    #[test]
+    fn a_display_that_has_gone_falls_back_to_the_primary() {
+        let choice = MonitorChoice::Device(r"\\.\DISPLAY9".to_string());
+        assert_eq!(resolve(&two(), &choice).unwrap().device, r"\\.\DISPLAY1");
+    }
+
+    #[test]
+    fn with_no_primary_flagged_the_first_display_will_do_and_with_none_there_is_none() {
+        let none_primary = vec![monitor("A", false), monitor("B", false)];
+        assert_eq!(
+            resolve(&none_primary, &MonitorChoice::Primary)
+                .unwrap()
+                .device,
+            "A"
+        );
+        assert!(resolve(&[], &MonitorChoice::Primary).is_none());
+        assert!(resolve(&[], &MonitorChoice::Device("A".to_string())).is_none());
+    }
+
+    #[test]
+    fn a_display_is_labelled_by_its_name_and_size_in_points() {
+        let label = monitor(r"\\.\DISPLAY1", true).label();
+        // 1920 px at 125 % is 1536 points; 1040 px is 832
+        assert_eq!(label, "DISPLAY1 (1536×832) · primary");
+        assert_eq!(
+            monitor(r"\\.\DISPLAY2", false).label(),
+            "DISPLAY2 (1536×832)"
+        );
+    }
+}

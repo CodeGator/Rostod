@@ -19,10 +19,14 @@ pub(super) fn list_path() -> Option<std::path::PathBuf> {
 /// scanner or sync tool, a bad sector) must never be taken for a fresh one: the next save would replace the
 /// user's pages with an empty list.
 pub(super) fn load_file() -> (DockFile, bool) {
-    let Some(path) = list_path() else {
-        return (DockFile::default(), false);
-    };
-    match std::fs::read(&path) {
+    match list_path() {
+        Some(path) => read_file(&path),
+        None => (DockFile::default(), false),
+    }
+}
+
+fn read_file(path: &std::path::Path) -> (DockFile, bool) {
+    match std::fs::read(path) {
         Ok(bytes) => (list_file::parse(&String::from_utf8_lossy(&bytes)), false),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => (DockFile::default(), false),
         Err(_) => (DockFile::default(), true),
@@ -101,6 +105,57 @@ pub(super) fn write_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rostod-store-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_missing_file_is_a_fresh_dock_and_not_a_problem() {
+        let dir = scratch("missing");
+        assert_eq!(read_file(&dir.join("dock")), (DockFile::default(), false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_dock_is_read_back() {
+        let dir = scratch("roundtrip");
+        let mut dock = DockFile::default();
+        dock.new_page();
+        assert!(dock.add(1, "apps:Calc!App"));
+        let file = dir.join("dock");
+        write_file(&file, &dock, true).unwrap();
+        assert_eq!(read_file(&file), (dock, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_with_bad_bytes_is_read_as_far_as_it_makes_sense() {
+        let dir = scratch("bytes");
+        let file = dir.join("dock");
+        // the page and the app are fine; the line between them is not text
+        std::fs::write(&file, b"page=Music\n\xFF\xFE\x80\napp=keep\n").unwrap();
+        let (dock, unreadable) = read_file(&file);
+        assert!(!unreadable, "bad bytes are not an unreadable file");
+        assert_eq!(dock.pages[1].name, "Music");
+        assert_eq!(dock.pages[1].apps, ["keep"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_taken_for_a_new_one() {
+        let dir = scratch("unreadable");
+        // a folder where the file should be: it exists, and it will not open as a file
+        let file = dir.join("dock");
+        std::fs::create_dir(&file).unwrap();
+        let (dock, unreadable) = read_file(&file);
+        assert!(unreadable);
+        assert_eq!(dock, DockFile::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_save_says_when_it_fails_and_leaves_no_half_file() {

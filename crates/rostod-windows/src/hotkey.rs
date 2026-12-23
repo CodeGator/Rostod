@@ -118,4 +118,41 @@ mod tests {
         assert!(hotkey_from_text("ctrl+alt+nothing").is_none());
         assert_eq!(pretty_hotkey("ctrl+alt+r"), "Ctrl + Alt + R");
     }
+
+    #[test]
+    fn a_shortcut_needs_a_key_and_only_a_known_one() {
+        for text in [
+            "",
+            "ctrl",
+            "ctrl+alt",
+            "ctrl+alt+",
+            "+",
+            "ctrl+alt+nothing",
+            "ctrl+a+zzz",
+        ] {
+            assert!(hotkey_from_text(text).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_is_read_without_regard_to_case_spacing_or_order() {
+        let canonical = hotkey_from_text("ctrl+alt+d").unwrap();
+        for text in [
+            "CTRL+ALT+D",
+            " Ctrl + Alt + D ",
+            "alt+ctrl+d",
+            "control+alt+d",
+        ] {
+            assert_eq!(hotkey_from_text(text), Some(canonical), "{text:?}");
+        }
+        assert_ne!(hotkey_from_text("ctrl+d"), Some(canonical));
+        assert_ne!(hotkey_from_text("win+d"), hotkey_from_text("ctrl+d"));
+    }
+
+    #[test]
+    fn a_shortcut_is_shown_in_words_even_when_it_is_odd() {
+        assert_eq!(pretty_hotkey(""), "");
+        assert_eq!(pretty_hotkey("space"), "Space");
+        assert_eq!(pretty_hotkey("win + f12"), "Win + F12");
+    }
 }

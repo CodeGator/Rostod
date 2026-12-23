@@ -427,6 +427,113 @@ mod tests {
         assert_eq!(icon_stamp(&entry), entry.stamp());
     }
 
+    fn image(w: usize, h: usize) -> Image {
+        Image {
+            size: [w, h],
+            pixels: (0..w * h).map(|n| [n as u8, 1, 2, 255]).collect(),
+        }
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rostod-icons-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A cache file as `write_cached` lays it out, with any part of it wrong.
+    fn raw_cache(magic: &[u8; 4], stamp: u64, w: u32, h: u32, pixel_bytes: usize) -> Vec<u8> {
+        let mut data = magic.to_vec();
+        data.extend(stamp.to_le_bytes());
+        data.extend(w.to_le_bytes());
+        data.extend(h.to_le_bytes());
+        data.extend(std::iter::repeat_n(7u8, pixel_bytes));
+        data
+    }
+
+    #[test]
+    fn a_cached_icon_comes_back_as_it_went_in() {
+        let dir = scratch("roundtrip");
+        let file = dir.join("sub").join("a.rst");
+        let icon = image(4, 3);
+        write_cached(&file, 42, &icon);
+        let back = read_cached(&file, 42).expect("a fresh cache file reads");
+        assert_eq!(back.size, [4, 3]);
+        assert_eq!(back.pixels, icon.pixels);
+        assert!(
+            read_cached(&file, 43).is_none(),
+            "another stamp is another icon"
+        );
+        assert!(read_cached(&dir.join("none.rst"), 42).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_cache_file_is_not_believed() {
+        let dir = scratch("damaged");
+        let file = dir.join("x.rst");
+        let good = 2 * 2 * 4;
+        let cases: [(&str, Vec<u8>); 9] = [
+            ("empty", Vec::new()),
+            ("short", b"RST1".to_vec()),
+            ("magic", raw_cache(b"NOPE", 1, 2, 2, good)),
+            ("no width", raw_cache(CACHE_MAGIC, 1, 0, 2, 0)),
+            ("no height", raw_cache(CACHE_MAGIC, 1, 2, 0, 0)),
+            ("too wide", raw_cache(CACHE_MAGIC, 1, 513, 1, 513 * 4)),
+            ("too tall", raw_cache(CACHE_MAGIC, 1, 1, 513, 513 * 4)),
+            ("too few pixels", raw_cache(CACHE_MAGIC, 1, 2, 2, good - 4)),
+            ("too many pixels", raw_cache(CACHE_MAGIC, 1, 2, 2, good + 4)),
+        ];
+        for (what, data) in cases {
+            std::fs::write(&file, data).unwrap();
+            assert!(read_cached(&file, 1).is_none(), "{what}");
+        }
+        // and the same layout, right, is accepted
+        std::fs::write(&file, raw_cache(CACHE_MAGIC, 1, 2, 2, good)).unwrap();
+        assert!(read_cached(&file, 1).is_some());
+        // a huge claimed size does not allocate or overflow
+        std::fs::write(&file, raw_cache(CACHE_MAGIC, 1, u32::MAX, u32::MAX, 8)).unwrap();
+        assert!(read_cached(&file, 1).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cache_name_follows_from_the_key_alone() {
+        // FNV-1a's published values for "" and "a": the names on disk must not change between versions
+        assert_eq!(cache_hash(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(cache_hash("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_ne!(cache_hash("apps:A"), cache_hash("apps:B"));
+    }
+
+    #[test]
+    fn colour_is_scaled_by_alpha_when_an_icon_is_made_premultiplied() {
+        let icon =
+            Image::from_rgba_unmultiplied([3, 1], &[255, 128, 0, 128, 10, 20, 30, 0, 9, 8, 7, 255]);
+        assert_eq!(
+            icon.pixels,
+            [[128, 64, 0, 128], [0, 0, 0, 0], [9, 8, 7, 255]]
+        );
+        let same = Image::from_rgba_premultiplied([1, 1], &[1, 2, 3, 4]);
+        assert_eq!(same.pixels, [[1, 2, 3, 4]]);
+    }
+
+    #[test]
+    fn a_cache_over_its_ceiling_loses_its_oldest_icons_first() {
+        let total = MAX_CACHE_FILES + 5;
+        let names: Vec<PathBuf> = (0..total as u64)
+            .map(|n| PathBuf::from(format!("{n:016x}.rst")))
+            .collect();
+        let keep: HashSet<u64> = (0..total as u64).collect();
+        // handed over newest first, to show the order comes from the dates
+        let files: Vec<(PathBuf, u64)> = names
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(n, path)| (path.clone(), n as u64))
+            .collect();
+        assert_eq!(surplus(files, &keep), names[..5]);
+    }
+
     #[test]
     fn a_sweep_keeps_the_icons_of_listed_apps() {
         let keep: HashSet<u64> = [cache_hash("apps:Calc")].into_iter().collect();
