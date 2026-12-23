@@ -24,6 +24,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON,
 };
@@ -31,10 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
     ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_ARROW, MA_NOACTIVATE, MSG,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use rostod_core::apps::{AppEntry, Target};
@@ -62,6 +63,7 @@ use crate::text;
 use crate::wallpaper;
 
 mod appbar;
+mod drag;
 mod handle;
 mod menus;
 mod motion;
@@ -75,6 +77,7 @@ pub(crate) use present::present;
 pub use shortcut::hotkey_ok;
 
 use appbar::*;
+use drag::Drag;
 use menus::*;
 use motion::*;
 use shortcut::*;
@@ -216,6 +219,8 @@ struct State {
     pointer: Option<(f32, f32)>,
     /// The icon a button went down on, to tell a click from a drag across.
     pressed: Option<usize>,
+    /// An app pressed on, which becomes a drag if the pointer goes far enough with the button down.
+    drag: Option<Drag>,
     /// The plate as last painted, kept while only its glow changes and not its shape.
     plate: Option<((i32, i32, i32, i32), Bgra)>,
     /// Whether Windows has been asked to say when the pointer leaves.
@@ -262,6 +267,8 @@ fn run(handle: Handle) {
     unsafe {
         // The icon cache asks the shell about shortcuts, which needs COM.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // Dragging an app out of the dock to the desktop is an OLE drag, which needs OLE on this thread.
+        let _ = OleInitialize(None);
         let Ok(module) = GetModuleHandleW(None) else {
             return;
         };
@@ -313,6 +320,7 @@ fn run(handle: Handle) {
                 glows: Vec::new(),
                 pointer: None,
                 pressed: None,
+                drag: None,
                 plate: None,
                 tracking: false,
                 animating: false,
@@ -499,7 +507,16 @@ unsafe extern "system" fn proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            hover(hwnd, Some(client_xy(lparam)));
+            let at = client_xy(lparam);
+            // a drag takes the move itself; otherwise it is only the pointer moving over the dock
+            if !drag::moved(hwnd, at) {
+                hover(hwnd, Some(at));
+            }
+            LRESULT(0)
+        }
+        // Something else took the mouse: a drag that was going is off.
+        WM_CAPTURECHANGED => {
+            drag::cancel();
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -509,7 +526,9 @@ unsafe extern "system" fn proc(
                     state.pressed = None;
                 }
             });
-            hover(hwnd, None);
+            if !drag::active() {
+                hover(hwnd, None);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -525,6 +544,9 @@ unsafe extern "system" fn proc(
                     state.pressed = item;
                 }
             });
+            if let Some(item) = item {
+                drag::begin(hwnd, item, (x, y));
+            }
             // A scroll arrow acts as soon as it is pressed, and goes on scrolling for as long as it is held.
             let dir = match item.and_then(slot_at) {
                 Some(Slot::Prev) => -1,
@@ -544,6 +566,10 @@ unsafe extern "system" fn proc(
         }
         WM_LBUTTONUP => {
             stop_repeat(hwnd);
+            // the end of a drag is not a click
+            if drag::finish(hwnd) {
+                return LRESULT(0);
+            }
             let (x, y) = client_xy(lparam);
             let item = item_at(x, y);
             let pressed = STATE.with(|s| s.borrow_mut().as_mut().and_then(|st| st.pressed.take()));
@@ -840,6 +866,12 @@ fn paint(hwnd: HWND) {
         let mut frame = frame;
         let mut fades = vec![1.0f32; frame.icons.len()];
         let mut clip = (0, i32::MAX);
+        // the app being dragged leaves a faint place behind
+        if let Some(item) = drag::lifted(state) {
+            if let Some(fade) = fades.get_mut(item) {
+                *fade = drag::LIFTED_FADE;
+            }
+        }
         if state.scroll_anim > 0.0 {
             let t = state.scroll_anim;
             let ease = t * t;
@@ -876,6 +908,7 @@ fn paint(hwnd: HWND) {
             .map(|l| state.label_art.get(l))
             .collect();
         dockpaint::draw_labels(&mut image, layout, &frame, &labels, &state.glows);
+        drag::decorate(&mut image, layout, &frame, state);
         if state.reveal < 0.999 {
             image = dockpaint::hiding(&image, layout, state.reveal);
         }

@@ -23,6 +23,9 @@ and groups them into named pages. It follows your Start menu, so there is nothin
 - **Apps.** The app list follows the Start menu. Its folders are watched, so a new install shows up
   within a couple of seconds, and Store apps are read again every few minutes. You can also drop a
   file or shortcut on the dock to add it, and apps you drop are kept.
+- **Rearrange.** Drag an icon left or right along the dock; a bar shows where it will land.
+- **Drag off.** Pull an icon off the dock onto the desktop or a folder to make a shortcut. The icon
+  stays on the dock.
 - **Right-click an app** for Move to page, Copy to page and Remove from this page. Apps that come
   from a shortcut also offer Run as administrator and Open file location.
 - **Summon it.** Press the summon shortcut (`ctrl+alt+space` by default), launch Rostod a second

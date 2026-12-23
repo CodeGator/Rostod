@@ -111,6 +111,18 @@ impl Handle {
         });
     }
 
+    /// Put app `key` in front of or behind app `target` on the page being shown, as a drag along the row asks: it
+    /// takes the place `target` has now.
+    pub fn reorder(&self, key: &str, target: &str) {
+        self.edit(|s| {
+            let page = s.file.current;
+            let Some(to) = s.file.pages[page].apps.iter().position(|k| k == target) else {
+                return false;
+            };
+            s.file.move_app(page, key, to)
+        });
+    }
+
     /// Rename the page being shown.
     pub fn rename_current_page(&self, name: &str) {
         self.edit(|s| {

@@ -22,7 +22,8 @@ How it is built:
   text with GDI.
   `dockwin/mod.rs` holds the window, its state and its message handling; beside it are `handle.rs` (the shared list
   and the `Handle` other threads use), `store.rs` (the dock file on disk), `sources.rs` (keeping the app list
-  current), `menus.rs`, `motion.rs` (scrolling, animation, auto-hide), `appbar.rs`, `shortcut.rs` and `present.rs`.
+  current), `menus.rs`, `motion.rs` (scrolling, animation, auto-hide), `drag.rs` (reordering by dragging along the row, and
+  the OLE drag off the dock via `SHDoDragDrop`; not yet tested by hand), `appbar.rs`, `shortcut.rs` and `present.rs`.
 - The popups are layered windows on the same thread, with glass from `dockmenu::glass_panel`:
   `dockmenu` (menus), `dockinput` (rename box), `dockprefs` (preferences), `dockabout` (About).
   They close when anything else is activated or the dock is clicked.

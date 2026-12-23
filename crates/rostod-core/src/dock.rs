@@ -176,6 +176,26 @@ impl Dock {
         page.apps.len() != before
     }
 
+    /// Move app `key` on page `page` to where index `to` is in the list as it stands: the app that is there
+    /// moves along to make room, so an app dragged right lands after the one it was dropped on, and one dragged left
+    /// lands before it. False (and no change) if the page or app is not there, or it would not move.
+    #[must_use = "false means nothing changed, so there is nothing to save"]
+    pub fn move_app(&mut self, page: usize, key: &str, to: usize) -> bool {
+        let Some(page) = self.pages.get_mut(page) else {
+            return false;
+        };
+        let Some(from) = page.apps.iter().position(|k| k == key) else {
+            return false;
+        };
+        let to = to.min(page.apps.len() - 1);
+        if to == from {
+            return false;
+        }
+        let app = page.apps.remove(from);
+        page.apps.insert(to, app);
+        true
+    }
+
     /// Add an empty page with a name that is not taken, show it, and say where it is.
     pub fn new_page(&mut self) -> usize {
         let mut n = self.pages.len() + 1;
@@ -465,6 +485,48 @@ mod tests {
     }
 
     #[test]
+    fn an_app_is_moved_along_its_page() {
+        let mut dock = Dock::default();
+        for key in ["a", "b", "c", "d"] {
+            assert!(dock.add(0, key));
+        }
+        let order = |dock: &Dock| dock.pages[0].apps.join("");
+        assert!(dock.move_app(0, "a", 2));
+        assert_eq!(
+            order(&dock),
+            "bcad",
+            "dragged right: after the one it was dropped on"
+        );
+        assert!(dock.move_app(0, "d", 0));
+        assert_eq!(order(&dock), "dbca", "dragged left: before it");
+        assert!(dock.move_app(0, "d", 99), "past the end means the end");
+        assert_eq!(order(&dock), "bcad");
+        assert!(!dock.move_app(0, "d", 3), "already there");
+        assert!(!dock.move_app(0, "zzz", 0), "no such app");
+        assert!(!dock.move_app(5, "a", 0), "no such page");
+        assert!(dock.move_app(0, "a", 0));
+        assert_eq!(order(&dock), "abcd");
+    }
+
+    #[test]
+    fn moving_an_app_on_one_page_leaves_the_others_alone() {
+        let mut dock = Dock::default();
+        dock.new_page();
+        for key in ["a", "b", "c"] {
+            assert!(dock.add(0, key));
+            assert!(dock.add(1, key));
+        }
+        assert!(dock.move_app(1, "c", 0));
+        assert_eq!(dock.pages[0].apps, ["a", "b", "c"]);
+        assert_eq!(dock.pages[1].apps, ["c", "a", "b"]);
+        assert_eq!(
+            parse(&render(&dock)),
+            dock,
+            "and the order is what the file keeps"
+        );
+    }
+
+    #[test]
     fn a_page_is_renamed_to_a_clean_free_name() {
         let mut dock = Dock::default();
         dock.new_page();
@@ -597,6 +659,7 @@ mod properties {
         Delete(usize),
         Add(usize, String),
         Remove(usize, String),
+        Move(usize, String, usize),
     }
 
     fn edit() -> impl Strategy<Value = Edit> {
@@ -607,6 +670,7 @@ mod properties {
             (0usize..6).prop_map(Edit::Delete),
             (0usize..6, key).prop_map(|(p, k)| Edit::Add(p, k)),
             (0usize..6, key).prop_map(|(p, k)| Edit::Remove(p, k)),
+            (0usize..6, key, 0usize..8).prop_map(|(p, k, to)| Edit::Move(p, k, to)),
         ]
     }
 
@@ -653,6 +717,16 @@ mod properties {
                     }
                     Edit::Add(page, key) => {
                         let _ = dock.add(page, &key);
+                    }
+                    Edit::Move(page, key, to) => {
+                        let before: Option<Vec<String>> = dock.pages.get(page).map(|p| p.apps.clone());
+                        if dock.move_app(page, &key, to) {
+                            let mut after = dock.pages[page].apps.clone();
+                            let mut was = before.unwrap();
+                            after.sort();
+                            was.sort();
+                            prop_assert_eq!(after, was, "moving never adds or drops an app");
+                        }
                     }
                     Edit::Remove(page, key) => {
                         let _ = dock.remove(page, &key);
