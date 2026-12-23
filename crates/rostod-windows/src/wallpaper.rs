@@ -88,8 +88,13 @@ pub fn desktop_region((left, top, right, bottom): (i32, i32, i32, i32)) -> Optio
                 let old = SelectObject(dc, bitmap.into());
                 let drawn =
                     PrintWindow(host, dc, PRINT_WINDOW_FLAGS(RENDER_FULL_CONTENT)).as_bool();
-                if drawn && !bits.is_null() {
-                    let all = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                let len = (w as usize)
+                    .checked_mul(h as usize)
+                    .and_then(|pixels| pixels.checked_mul(4));
+                if let (true, false, Some(len)) = (drawn, bits.is_null(), len) {
+                    // SAFETY: `bits` is the `w` x `h` x 4 byte surface of the DIB section selected into `dc`, and
+                    // it stays alive until the `DeleteObject` below.
+                    let all = std::slice::from_raw_parts(bits as *const u8, len);
                     for row in 0..(y1 - y0) as usize {
                         let from = (((y0 as usize + row) * w as usize) + x0 as usize) * 4;
                         let to = row * cw as usize * 4;

@@ -7,8 +7,6 @@ use winreg::RegKey;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "Rostod";
-/// Tells the app to begin in the tray rather than showing anything.
-pub const STARTUP_ARG: &str = "--startup";
 
 /// The command line in the Run key, if there is one.
 pub fn command() -> Option<String> {
@@ -46,7 +44,7 @@ pub fn set(on: bool) -> std::io::Result<()> {
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)?;
     if on {
         let exe = std::env::current_exe()?;
-        run.set_value(VALUE, &format!("\"{}\" {STARTUP_ARG}", exe.display()))
+        run.set_value(VALUE, &format!("\"{}\"", exe.display()))
     } else if command().is_some() {
         run.delete_value(VALUE)
     } else {
