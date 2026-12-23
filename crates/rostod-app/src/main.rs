@@ -68,10 +68,10 @@ fn main() {
     }
 
     // One instance per session; a second launch brings the running dock forward.
-    let _guard = match single::acquire() {
+    let guard = match single::acquire() {
         single::Acquired::Primary(guard) => guard,
-        single::Acquired::Secondary => {
-            single::ask_existing_to_toggle();
+        single::Acquired::Secondary(signal) => {
+            signal.raise();
             return;
         }
     };
@@ -87,7 +87,7 @@ fn main() {
     let handle = dock.handle();
     {
         let handle = handle.clone();
-        single::watch_activation_requests(move || handle.summon());
+        guard.watch_activation_requests(move || handle.summon());
     }
 
     // The dock lives on its own thread; this one holds the tray icon until Quit.
