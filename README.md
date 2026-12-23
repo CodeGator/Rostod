@@ -20,9 +20,9 @@ and groups them into named pages. It follows your Start menu, so there is nothin
 
 - **Pages.** Apps live on named pages. The first page is always "Dock"; it can't be renamed or
   deleted. Open the page menu to switch pages, and add, rename or delete the others.
-- **Apps.** The app list follows the Start menu: the Start menu's folders are watched, so a
-  new install shows up within a couple of seconds, and Store apps are read again every few minutes. You can also drop a file or shortcut on
-  the dock to add it, and apps you drop are kept.
+- **Apps.** The app list follows the Start menu. Its folders are watched, so a new install shows up
+  within a couple of seconds, and Store apps are read again every few minutes. You can also drop a
+  file or shortcut on the dock to add it, and apps you drop are kept.
 - **Right-click an app** for Move to page, Copy to page and Remove from this page. Apps that come
   from a shortcut also offer Run as administrator and Open file location.
 - **Summon it.** Press the summon shortcut (`ctrl+alt+space` by default), launch Rostod a second
@@ -92,8 +92,8 @@ pages and apps.
 
 ### Releasing
 
-Pushing to the `release` branch runs `.github/workflows/release.yml`, which checks, tests and builds
-the MSI and a portable ZIP, then creates or updates a draft GitHub release tagged `v<version>`. The
+Pushing to the `release` branch runs `.github/workflows/release.yml`, which checks the dependencies, runs
+the tests and builds the MSI and a portable ZIP, then creates or updates a draft GitHub release tagged `v<version>`. The
 version is the one `rostod-app` carries (`version` in `[workspace.package]` in the root
 `Cargo.toml`). Releases are Windows x64 only and are not code-signed.
 
@@ -105,7 +105,12 @@ Before opening a pull request, make sure these pass:
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+cargo deny check
 ```
+
+`cargo deny` (install it with `cargo install cargo-deny`) reads `deny.toml`: it fails on a dependency with
+a known vulnerability, a yanked release or a licence that is not on the list. The release workflow runs it
+too, so a release is not built from a lock file it would reject.
 
 ## Your data
 
