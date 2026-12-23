@@ -27,6 +27,8 @@ pub struct Guard {
 }
 
 pub fn acquire() -> Acquired {
+    // SAFETY: `MUTEX_NAME` is static and NUL-terminated. `GetLastError` is read straight after `CreateMutexW`, before anything
+    // can change it, and `mutex` is a handle this function owns.
     unsafe {
         match CreateMutexW(None, false, MUTEX_NAME) {
             Ok(mutex) => {
@@ -48,6 +50,7 @@ pub fn acquire() -> Acquired {
 
 /// Ask the primary instance to toggle itself, like the Windows Start button.
 pub fn ask_existing_to_toggle() {
+    // SAFETY: the event name is static and NUL-terminated, and the handle is closed once, after its only use.
     unsafe {
         if let Ok(event) = CreateEventW(None, false, false, SHOW_EVENT_NAME) {
             let _ = SetEvent(event);
@@ -58,6 +61,7 @@ pub fn ask_existing_to_toggle() {
 
 /// Watch for second launches, and call `on_request` for each: the running copy comes forward instead.
 pub fn watch_activation_requests(on_request: impl Fn() + Send + 'static) {
+    // SAFETY: the event name is static and NUL-terminated. The handle is kept for the life of this thread, which only waits on it.
     std::thread::spawn(move || unsafe {
         let Ok(event) = CreateEventW(None, false, false, SHOW_EVENT_NAME) else {
             return;

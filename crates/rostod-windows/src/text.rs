@@ -67,6 +67,7 @@ unsafe fn make_font(font: Font) -> HFONT {
 /// The size `text` takes in `font`, without the padding `render` adds.
 pub fn measure(text: &str, font: Font) -> (i32, i32) {
     let wide: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: the DC and the font are made here, used only in this block, and released before it ends. `wide` outlives the call.
     unsafe {
         let dc = CreateCompatibleDC(None);
         let hfont = make_font(font);
@@ -92,6 +93,9 @@ pub fn render(text: &str, font: Font, (r, g, b): (u8, u8, u8)) -> Option<Bgra> {
     }
     let mut wide: Vec<u16> = text.encode_utf16().collect();
     let mut out = Bgra::new(w as u32, h as u32)?;
+    let surface = out.data.len();
+    // SAFETY: the DC, bitmap and font are made here and released before the block ends. `bits` is the DIB section's surface,
+    // `w` x `h` x 4 bytes, the length of `out.data`.
     unsafe {
         let dc = CreateCompatibleDC(None);
         let info = BITMAPINFO {
@@ -128,7 +132,7 @@ pub fn render(text: &str, font: Font, (r, g, b): (u8, u8, u8)) -> Option<Bgra> {
                     DT_LEFT | DT_NOPREFIX | DT_SINGLELINE,
                 );
                 if !bits.is_null() {
-                    let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                    let px = std::slice::from_raw_parts(bits as *const u8, surface);
                     for (dst, src) in out
                         .data
                         .as_chunks_mut::<4>()

@@ -20,6 +20,7 @@ pub fn launch(entry: &AppEntry) -> Result<(), String> {
 
     // The return value is a legacy HINSTANCE: above 32 is a success, anything
     // else is one of the shell's SE_ERR_* codes.
+    // SAFETY: `verb` and `file` are NUL-terminated and outlive the call; a null window, parameters and directory are allowed.
     let result = unsafe { ShellExecuteW(None, &verb, &file, None, None, SW_SHOWNORMAL) };
     let code = result.0 as isize;
     if code > 32 {
@@ -68,6 +69,7 @@ pub fn run_as_admin(entry: &AppEntry) -> bool {
 pub fn open_url(url: &str) -> bool {
     let verb = HSTRING::from("open");
     let file = HSTRING::from(url);
+    // SAFETY: `verb` and `file` are NUL-terminated and outlive the call; a null window, parameters and directory are allowed.
     let result = unsafe { ShellExecuteW(None, &verb, &file, None, None, SW_SHOWNORMAL) };
     result.0 as isize > 32
 }

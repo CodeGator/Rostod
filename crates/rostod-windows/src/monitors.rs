@@ -49,6 +49,7 @@ impl Monitor {
 
 pub fn list() -> Vec<Monitor> {
     let mut handles: Vec<HMONITOR> = Vec::new();
+    // SAFETY: `EnumDisplayMonitors` calls `collect` before it returns, and `handles` outlives it.
     unsafe {
         let _ = EnumDisplayMonitors(
             None,
@@ -91,6 +92,8 @@ unsafe extern "system" fn collect(
 }
 
 fn info(hmon: HMONITOR) -> Option<Monitor> {
+    // SAFETY: `cbSize` is set to the size of `MONITORINFOEXW`, which starts with a `MONITORINFO`, so the cast is the one the
+    // API documents. `raw` outlives the calls.
     unsafe {
         let mut raw = MONITORINFOEXW::default();
         raw.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -123,6 +126,7 @@ fn info(hmon: HMONITOR) -> Option<Monitor> {
 /// The monitor nearest `near` (a work area, as an earlier look at it), as it is now: its work area and its whole
 /// area, in physical pixels. The work area is what is left after the taskbar and any other bars.
 pub fn bounds_near(near: &WorkArea) -> Option<(WorkArea, WorkArea)> {
+    // SAFETY: `info.cbSize` is set, and `info` outlives the call.
     unsafe {
         let hm = MonitorFromPoint(
             POINT {
@@ -149,6 +153,7 @@ pub fn bounds_near(near: &WorkArea) -> Option<(WorkArea, WorkArea)> {
 }
 
 pub fn cursor_pos() -> Option<(i32, i32)> {
+    // SAFETY: `point` is a valid `POINT` for `GetCursorPos` to write into.
     unsafe {
         let mut point = POINT::default();
         if GetCursorPos(&mut point).is_err() {
@@ -160,6 +165,7 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 
 /// The display under the mouse pointer.
 fn cursor() -> Option<Monitor> {
+    // SAFETY: `point` is a valid `POINT` for `GetCursorPos` to write into.
     unsafe {
         let mut point = POINT::default();
         if GetCursorPos(&mut point).is_err() {

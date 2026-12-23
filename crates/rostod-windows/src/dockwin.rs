@@ -395,34 +395,21 @@ impl Handle {
 
     /// Bring the dock forward: out of hiding, with its page menu open (what the shortcut does).
     pub fn summon(&self) {
-        let hwnd = self.hwnd.load(Ordering::Acquire);
-        if hwnd != 0 {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_SUMMON, WPARAM(0), LPARAM(0));
-            }
-        }
+        self.post(WM_SUMMON);
     }
 
     /// Throw the cached icons away and draw every one again from the shell.
     pub fn refresh_icons(&self) {
         icons::clear();
-        let hwnd = self.hwnd.load(Ordering::Acquire);
-        if hwnd != 0 {
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(hwnd as *mut _)),
-                    WM_FRESH_ICONS,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        }
+        self.post(WM_FRESH_ICONS);
     }
 
     /// Close the dock's window and wait until it is gone, so what it reserved on the screen is given back.
     pub fn close(&self) {
         let hwnd = self.hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
+            // SAFETY: `hwnd` is the dock's own window, which stays valid until it is destroyed (the handle is
+            // cleared then). `WM_CLOSE` carries no pointers, and the window's thread handles it.
             unsafe {
                 let _ = SendMessageW(
                     HWND(hwnd as *mut _),
@@ -436,13 +423,21 @@ impl Handle {
 
     /// Ask the window to draw again.
     fn poke(&self) {
+        self.post(WM_SPEC);
+        // Before the window exists it draws once it is up.
+    }
+
+    /// Post `message` (one that carries no data) to the dock's window; nothing happens before the window exists
+    /// or after it is gone.
+    fn post(&self, message: u32) {
         let hwnd = self.hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
+            // SAFETY: `hwnd` was stored from the dock's own window and is zeroed when that window is destroyed.
+            // `PostMessageW` may be called from any thread, and the message carries no pointers.
             unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_SPEC, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
             }
         }
-        // Before the window exists it draws once it is up.
     }
 }
 
@@ -479,12 +474,7 @@ impl Dock {
 
 impl Drop for Dock {
     fn drop(&mut self) {
-        let hwnd = self.handle.hwnd.load(Ordering::Acquire);
-        if hwnd != 0 {
-            unsafe {
-                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-        }
+        self.handle.post(WM_CLOSE);
     }
 }
 
@@ -556,6 +546,8 @@ thread_local! {
 }
 
 fn run(handle: Handle) {
+    // SAFETY: this is the dock's own thread: it sets up COM for itself, registers and creates its window, and runs that
+    // window's message loop. Every pointer handed to Windows below outlives the call that takes it.
     unsafe {
         // The icon cache asks the shell about shortcuts, which needs COM.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -932,6 +924,14 @@ unsafe extern "system" fn proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            // The window is going: nobody may post to this handle any more, since it could be reused.
+            if let Some(handle) = STATE.with(|s| {
+                s.try_borrow()
+                    .ok()
+                    .and_then(|s| s.as_ref().map(|st| st.handle.clone()))
+            }) {
+                handle.hwnd.store(0, Ordering::Release);
+            }
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -994,6 +994,7 @@ fn scroll_by(hwnd: HWND, delta: isize, animate: bool) {
         })
     });
     if start.is_some() {
+        // SAFETY: `hwnd` is the dock's window and this runs on its thread; with no callback the timer posts `WM_TIMER` to it.
         unsafe {
             SetTimer(Some(hwnd), ANIM_TIMER, ANIM_MS, None);
         }
@@ -1015,6 +1016,7 @@ fn sync_appbar(hwnd: HWND, want: Option<(bool, i32, WorkArea)>) {
     };
     let Some((top, thickness, monitor)) = want else {
         if registered {
+            // SAFETY: `data` has `cbSize` and `hWnd` set and outlives the call.
             unsafe {
                 SHAppBarMessage(ABM_REMOVE, &mut data);
             }
@@ -1037,6 +1039,7 @@ fn sync_appbar(hwnd: HWND, want: Option<(bool, i32, WorkArea)>) {
     if registered && current == Some((top, thickness, rect)) {
         return;
     }
+    // SAFETY: `data` is initialised as above, names the dock's own window, and outlives the calls.
     unsafe {
         if !registered {
             data.uCallbackMessage = WM_APPBAR;
@@ -1078,6 +1081,7 @@ fn stop_repeat(hwnd: HWND) {
             .is_some_and(|st| st.repeat.take().is_some())
     });
     if had {
+        // SAFETY: `hwnd` is the dock's window; killing a timer that is not set is harmless.
         unsafe {
             let _ = KillTimer(Some(hwnd), REPEAT_TIMER);
         }
@@ -1087,6 +1091,7 @@ fn stop_repeat(hwnd: HWND) {
 /// While a scroll arrow is held: after a moment, an icon at a time until the button comes up (which may be
 /// somewhere else than over the dock, so the button itself is asked).
 fn repeat_tick(hwnd: HWND) {
+    // SAFETY: `GetAsyncKeyState` takes a virtual-key code and no pointers.
     let held = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
     let step = STATE.with(|s| {
         let s = s.borrow();
@@ -1255,6 +1260,7 @@ fn summon(hwnd: HWND) {
         })
     });
     if wake.is_some() {
+        // SAFETY: `hwnd` is the dock's window and this runs on its thread; with no callback the timer posts `WM_TIMER` to it.
         unsafe {
             SetTimer(Some(hwnd), ANIM_TIMER, ANIM_MS, None);
         }
@@ -1563,10 +1569,12 @@ fn redraw(hwnd: HWND) {
                 state.auto_hide = prefs.auto_hide;
                 state.away_since = None;
                 if prefs.auto_hide {
+                    // SAFETY: `hwnd` is the dock's window and this runs on its thread; with no callback the timer posts `WM_TIMER` to it.
                     unsafe {
                         SetTimer(Some(hwnd), AUTO_TIMER, AUTO_MS, None);
                     }
                 } else {
+                    // SAFETY: `hwnd` is the dock's window; killing a timer that is not set is harmless.
                     unsafe {
                         let _ = KillTimer(Some(hwnd), AUTO_TIMER);
                     }
@@ -1664,6 +1672,7 @@ fn redraw(hwnd: HWND) {
         if let Some(state) = s.borrow_mut().as_mut() {
             if !state.shown {
                 state.shown = true;
+                // SAFETY: `hwnd` is the dock's own window, and this runs on its thread.
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
@@ -1754,6 +1763,7 @@ fn hover(hwnd: HWND, at: Option<(i32, i32)>) {
         let state = s.as_mut()?;
         if at.is_some() && !state.tracking {
             state.tracking = true;
+            // SAFETY: the `TRACKMOUSEEVENT` is fully set (size, flags, window) and lives through the call.
             unsafe {
                 let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1770,6 +1780,7 @@ fn hover(hwnd: HWND, at: Option<(i32, i32)>) {
         })
     });
     if start.is_some() {
+        // SAFETY: `hwnd` is the dock's window and this runs on its thread; with no callback the timer posts `WM_TIMER` to it.
         unsafe {
             SetTimer(Some(hwnd), ANIM_TIMER, ANIM_MS, None);
         }
@@ -1798,6 +1809,7 @@ fn auto_poll(hwnd: HWND) {
         }
         let layout = state.layout.as_ref()?;
         let mut at = POINT::default();
+        // SAFETY: `at` is a valid `POINT` for `GetCursorPos` to write into.
         unsafe { GetCursorPos(&mut at).ok()? };
         let (x, y) = (
             (at.x - state.origin.0) as f32,
@@ -1828,6 +1840,7 @@ fn auto_poll(hwnd: HWND) {
             || dockprefs::is_open()
             || dockabout::is_open()
             || state.summon_until.is_some_and(|t| Instant::now() < t)
+            // SAFETY: `GetAsyncKeyState` takes a virtual-key code and no pointers.
             || unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
         let before = state.reveal_goal;
         if state.reveal_goal >= 1.0 {
@@ -1850,6 +1863,7 @@ fn auto_poll(hwnd: HWND) {
         })
     });
     if wake.is_some() {
+        // SAFETY: `hwnd` is the dock's window and this runs on its thread; with no callback the timer posts `WM_TIMER` to it.
         unsafe {
             SetTimer(Some(hwnd), ANIM_TIMER, ANIM_MS, None);
         }
@@ -1916,6 +1930,7 @@ fn tick(hwnd: HWND) {
     });
     paint(hwnd);
     if settled {
+        // SAFETY: `hwnd` is the dock's window; killing a timer that is not set is harmless.
         unsafe {
             let _ = KillTimer(Some(hwnd), ANIM_TIMER);
         }
@@ -1924,6 +1939,12 @@ fn tick(hwnd: HWND) {
 
 /// Hand a premultiplied BGRA bitmap to the layered window, with its top-left at screen (`x`, `y`).
 pub(crate) fn present(hwnd: HWND, image: &Bgra, (x, y): (i32, i32)) {
+    // `Bgra`'s fields are public, so the pixel count is checked rather than assumed: the copy below trusts it.
+    if image.w as usize * image.h as usize * 4 != image.data.len() {
+        return;
+    }
+    // SAFETY: the DIB section is `image.w` x `image.h` x 4 bytes and `image.data` was checked above to be that long, so the
+    // copy stays inside both. Every GDI object made here is released before the block ends.
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));

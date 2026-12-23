@@ -70,6 +70,7 @@ impl Image {
 /// Diagnostic: run one app through the real cache-first path.
 /// Returns `(width, height, came_from_cache)`.
 pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), String> {
+    // SAFETY: no pointers; starting COM again on a thread that already has it is harmless, and the result is ignored.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -152,6 +153,8 @@ fn icon_stamp(entry: &AppEntry) -> u64 {
 /// The file a `.lnk` points at, or `None` when it cannot be read: a `.url`
 /// shortcut, a target that has been uninstalled since, or a shell refusal.
 fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    // SAFETY: COM is started on this thread, the interfaces are used only here, and `wide` is NUL-terminated and outlives
+    // `Load`. `buffer` is the length `GetPath` is told.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
@@ -316,6 +319,8 @@ fn write_cached(path: &Path, stamp: u64, image: &Image) {
 }
 
 fn extract(parsing_name: &str) -> Result<Image, String> {
+    // SAFETY: `HSTRING` is NUL-terminated and outlives the call. The bitmap the factory returns is ours alone, read once
+    // by `bitmap_to_image` and deleted right after.
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None)

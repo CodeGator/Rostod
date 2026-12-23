@@ -106,6 +106,8 @@ pub fn in_program_files(exe: &Path) -> bool {
 
 /// One known folder, or `None` when the shell refuses.
 fn known_folder(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: on success the shell hands back a NUL-terminated string that is copied out before `CoTaskMemFree` releases it
+    // (once, as the API requires).
     unsafe {
         let wide: PWSTR = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let path = wide.to_string().ok().map(PathBuf::from);

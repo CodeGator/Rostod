@@ -15,5 +15,6 @@ pub fn set_process_app_id() {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    // SAFETY: `app_id` is NUL-terminated and outlives the call.
     let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr())) };
 }

@@ -33,12 +33,15 @@ fn desktop_host() -> Option<(HWND, RECT)> {
         BOOL::from(true)
     }
     let mut found: Vec<HWND> = Vec::new();
+    // SAFETY: `EnumWindows` calls `each` before it returns, and `found` outlives it.
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
     }
     // Top to bottom: the wallpaper is under everything else.
     found.into_iter().rev().find_map(|h| {
         let mut r = RECT::default();
+        // SAFETY: `h` came from `EnumWindows` a moment ago and `r` is a valid `RECT`; if the window has gone the call fails and
+        // it is skipped.
         unsafe { GetWindowRect(h, &mut r).ok()? };
         (r.right - r.left > 100 && r.bottom - r.top > 100).then_some((h, r))
     })
@@ -55,6 +58,7 @@ pub fn desktop_region((left, top, right, bottom): (i32, i32, i32, i32)) -> Optio
     };
     let (host, r) = desktop_host()?;
     // PrintWindow waits for Explorer to paint.
+    // SAFETY: takes only a window handle, no pointers.
     if unsafe { IsHungAppWindow(host) }.as_bool() {
         return None;
     }
@@ -67,6 +71,7 @@ pub fn desktop_region((left, top, right, bottom): (i32, i32, i32, i32)) -> Optio
     let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let mut out = Bgra::new(cw, ch)?;
 
+    // SAFETY: the DC and the bitmap are made here and released before the block ends. `info` outlives `CreateDIBSection`.
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));

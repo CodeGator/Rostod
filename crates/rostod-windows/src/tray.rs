@@ -47,10 +47,12 @@ pub fn run(open: impl Fn() + Send + Sync + 'static, quit: impl Fn() + Send + Syn
             (*open)();
         } else if event.id.0 == quit_id {
             quit();
+            // SAFETY: no arguments; the handler runs from the message loop on this thread, which is the one to stop.
             unsafe { PostQuitMessage(0) };
         }
     })));
 
+    // SAFETY: `msg` outlives the calls, and this thread owns the message loop it pumps.
     unsafe {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

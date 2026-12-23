@@ -668,6 +668,8 @@ pub fn show(request: Request) {
     let y = request.work.y + (request.work.h - h) / 2;
     let glass = glass_panel(w, h, (x, y), scale);
 
+    // SAFETY: `GetModuleHandleW(None)` is this process's own module. `wc` and its class name outlive `RegisterClassW`,
+    // and `proc` is an `extern "system"` window procedure.
     REGISTER.call_once(|| unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             return;
@@ -681,6 +683,8 @@ pub fn show(request: Request) {
         };
         RegisterClassW(&wc);
     });
+    // SAFETY: the class was registered above and the names are static. The window is made on the dock's thread, which
+    // pumps its messages.
     let hwnd = unsafe {
         let Ok(module) = GetModuleHandleW(None) else {
             return;
@@ -717,6 +721,7 @@ pub fn show(request: Request) {
         });
     });
     repaint(hwnd);
+    // SAFETY: `hwnd` was just created on this thread and is still valid; these calls take no pointers.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -731,6 +736,8 @@ pub fn is_open() -> bool {
 /// Close the dialog if it is up.
 pub fn close() {
     if BOX.with(|b| b.borrow().is_some()) {
+        // SAFETY: `FindWindowW` is given a static class name and a null title. `DestroyWindow` acts only on windows of the
+        // calling thread (the dock's, where the popups live) and fails harmlessly from any other.
         unsafe {
             if let Ok(h) = FindWindowW(w!("RostodDockAbout"), windows::core::PCWSTR::null()) {
                 let _ = DestroyWindow(h);
