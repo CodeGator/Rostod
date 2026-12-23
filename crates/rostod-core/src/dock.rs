@@ -33,7 +33,8 @@ pub enum MonitorChoice {
 }
 
 impl MonitorChoice {
-    pub fn as_str(&self) -> String {
+    /// How the dock file spells this choice (`primary`, `cursor`, `device:\\.\DISPLAY2`).
+    pub fn to_text(&self) -> String {
         match self {
             MonitorChoice::Primary => "primary".to_string(),
             MonitorChoice::Cursor => "cursor".to_string(),
@@ -146,11 +147,13 @@ impl Dock {
     }
 
     /// Whether the shown page has this app.
+    #[must_use]
     pub fn has(&self, key: &str) -> bool {
         self.current_page().apps.iter().any(|k| k == key)
     }
 
     /// Put an app at the end of page `page`. False if it was there already.
+    #[must_use = "false means nothing changed, so there is nothing to save"]
     pub fn add(&mut self, page: usize, key: &str) -> bool {
         let Some(page) = self.pages.get_mut(page) else {
             return false;
@@ -163,6 +166,7 @@ impl Dock {
     }
 
     /// Take an app off page `page`. False if it was not there.
+    #[must_use = "false means nothing changed, so there is nothing to save"]
     pub fn remove(&mut self, page: usize, key: &str) -> bool {
         let Some(page) = self.pages.get_mut(page) else {
             return false;
@@ -193,6 +197,7 @@ impl Dock {
     /// Give page `page` a new name (not the first, which is always [`FIRST_PAGE`]): trimmed, with control characters dropped, at most [`MAX_NAME`] characters.
     /// False (and no change) if that leaves nothing, the page is not there, another page has the name, or the
     /// name is the one it has.
+    #[must_use = "false means nothing changed, so there is nothing to save"]
     pub fn rename_page(&mut self, page: usize, name: &str) -> bool {
         let name: String = name
             .chars()
@@ -217,6 +222,7 @@ impl Dock {
 
     /// Delete page `page`; the first cannot be deleted. The page shown stays the same one where it can, and
     /// otherwise the one before.
+    #[must_use = "false means nothing changed, so there is nothing to save"]
     pub fn delete_page(&mut self, page: usize) -> bool {
         if page == 0 || page >= self.pages.len() {
             return false;
@@ -335,7 +341,7 @@ pub fn render(dock: &Dock) -> String {
         Edge::Top => "edge=top\n",
         Edge::Bottom => "edge=bottom\n",
     });
-    text.push_str(&format!("monitor={}\n", dock.prefs.monitor.as_str()));
+    text.push_str(&format!("monitor={}\n", dock.prefs.monitor.to_text()));
     text.push_str(&format!("hotkey={}\n", dock.prefs.hotkey));
     for page in &dock.pages {
         text.push_str("page=");

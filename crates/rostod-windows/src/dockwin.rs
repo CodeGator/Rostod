@@ -289,6 +289,15 @@ fn write_file(path: &std::path::Path, file: &DockFile, unreadable: bool) -> std:
     std::fs::rename(&temp, path)
 }
 
+/// What putting an app on another page does to the page it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// Leave it on the page it came from too.
+    Copy,
+    /// Take it off the page it came from.
+    Move,
+}
+
 /// A way to ask the dock about, and change, its list from any thread.
 #[derive(Clone)]
 pub struct Handle {
@@ -364,15 +373,15 @@ impl Handle {
         });
     }
 
-    /// Put an app on page `page` as well, or instead of the page being shown (`take`).
-    pub fn send_to(&self, key: &str, page: usize, take: bool) {
+    /// Put an app on page `page` as well (`Copy`), or instead of the page being shown (`Move`).
+    pub fn send_to(&self, key: &str, page: usize, how: Transfer) {
         self.edit(|s| {
             let from = s.file.current;
             if page >= s.file.pages.len() || page == from {
                 return false;
             }
             let added = s.file.add(page, key);
-            let removed = take && s.file.remove(from, key);
+            let removed = how == Transfer::Move && s.file.remove(from, key);
             added || removed
         });
     }
@@ -999,10 +1008,10 @@ const DELETE_PAGE: u32 = 2;
 const REMOVE_APP: u32 = 1;
 
 /// Say so, in the log and to the user, if something they asked for could not be done.
-fn report(what: &str, result: Result<(), String>) {
+fn report(what: &str, result: Result<(), context::ShellError>) {
     if let Err(why) = result {
         log::note(what, &why);
-        notice::show(why);
+        notice::show(why.to_string());
     }
 }
 
@@ -1499,15 +1508,15 @@ fn app_menu(item: usize) {
                 context::run_as_admin(&entry),
             ),
             OPEN_LOCATION => report("opening an app's folder", context::open_location(&entry)),
-            MOVE_APP => page_picker(entry, names, current, true),
-            COPY_APP => page_picker(entry, names, current, false),
+            MOVE_APP => page_picker(entry, names, current, Transfer::Move),
+            COPY_APP => page_picker(entry, names, current, Transfer::Copy),
             _ => {}
         }),
     });
 }
 
 /// Step two of moving or copying an app: which page.
-fn page_picker(entry: AppEntry, names: Vec<String>, current: usize, take: bool) {
+fn page_picker(entry: AppEntry, names: Vec<String>, current: usize, how: Transfer) {
     let Some((anchor, scale, work, handle)) = menu_context(item_of(Slot::Menu)) else {
         return;
     };
@@ -1524,7 +1533,7 @@ fn page_picker(entry: AppEntry, names: Vec<String>, current: usize, take: bool) 
         work,
         on_pick: Box::new(move |id| {
             if id >= PAGE_BASE {
-                handle.send_to(&entry.key, (id - PAGE_BASE) as usize, take);
+                handle.send_to(&entry.key, (id - PAGE_BASE) as usize, how);
             }
         }),
     });
