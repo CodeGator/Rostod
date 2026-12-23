@@ -114,7 +114,8 @@ Delete that file to reset the dock. Rostod does not read the `settings` file of 
 versions; it is left on disk, unread.
 
 When something fails that nobody is looking at, Rostod writes a line about it to
-`%LOCALAPPDATA%\Rostod\rostod.log` (kept under 64 KB; the one before is `rostod.log.old`). A failure you
+`%LOCALAPPDATA%\Rostod\rostod.log` (64 KB each; when one fills it becomes `rostod.log.1`, and so on up to `rostod.log.3`, the oldest being
+deleted, so there are never more than four). A failure you
 caused, such as an app that will not start or a save that did not happen, is also shown in a message box.
 
 A build that came out of a `target` folder — a debug build, a release build started with `cargo`,

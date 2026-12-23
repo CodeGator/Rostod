@@ -1,7 +1,8 @@
 //! A small diagnostic log, for the failures nobody is looking at: `%LOCALAPPDATA%\Rostod\rostod.log`.
 //!
-//! One line per failure, newest last. When the file passes [`LIMIT`] it becomes `rostod.log.old` (replacing the one
-//! before), so it never grows without bound.
+//! One line per failure, newest last. When the file passes [`LIMIT`] it is set aside as `rostod.log.1`, the one that
+//! was there becomes `rostod.log.2`, and so on; at most [`LOGS`] files exist, and the oldest is deleted to make room,
+//! so the log never grows without bound.
 
 use std::fmt::Display;
 use std::io::Write;
@@ -11,6 +12,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How big the log may get before it is set aside, in bytes.
 const LIMIT: u64 = 64 * 1024;
+
+/// How many log files there are at most: the current one and the ones set aside.
+const LOGS: u32 = 4;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -37,15 +41,36 @@ fn append(path: &Path, line: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     if std::fs::metadata(path).is_ok_and(|meta| meta.len() > LIMIT) {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".old");
-        std::fs::rename(path, old)?;
+        roll(path)?;
     }
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)?
         .write_all(line.as_bytes())
+}
+
+/// `rostod.log` with `.n` after it: the log set aside `n` times ago.
+fn numbered(path: &Path, n: u32) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{n}"));
+    name.into()
+}
+
+/// Make room for a new log: the oldest set-aside one goes, each of the others moves along one, and the current
+/// one becomes the newest of the set-aside.
+fn roll(path: &Path) -> std::io::Result<()> {
+    let oldest = numbered(path, LOGS - 1);
+    if oldest.exists() {
+        std::fs::remove_file(&oldest)?;
+    }
+    for n in (1..LOGS - 1).rev() {
+        let from = numbered(path, n);
+        if from.exists() {
+            std::fs::rename(&from, numbered(path, n + 1))?;
+        }
+    }
+    std::fs::rename(path, numbered(path, 1))
 }
 
 /// `2026-12-23 14:03:07Z`: UTC, so a log from another machine reads the same.
@@ -99,21 +124,37 @@ mod tests {
     }
 
     #[test]
-    fn a_log_past_its_limit_is_set_aside_and_started_again() {
+    fn the_log_rolls_through_at_most_four_files() {
         let dir = std::env::temp_dir().join(format!("rostod-log-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let file = dir.join("rostod.log");
 
-        let line = "x".repeat(1000) + "\n";
-        for _ in 0..70 {
-            append(&file, &line).unwrap();
+        // enough to fill many logs over: each line is 1 000 bytes, so about 64 of them fill one
+        for n in 0..640 {
+            append(&file, &format!("{n:04} {}\n", "x".repeat(994))).unwrap();
         }
-        assert!(
-            dir.join("rostod.log.old").is_file(),
-            "the full log was kept"
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["rostod.log", "rostod.log.1", "rostod.log.2", "rostod.log.3"],
+            "four files, no more, and no gaps"
         );
-        let now = std::fs::metadata(&file).unwrap().len();
-        assert!(now > 0 && now <= LIMIT, "a fresh log was started: {now}");
+        for name in &names {
+            let size = std::fs::metadata(dir.join(name)).unwrap().len();
+            assert!(size > 0 && size <= LIMIT + 1000, "{name} is {size} bytes");
+        }
+        // the newest lines are in the current log, older ones further along
+        let first_of = |name: &str| {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            text.lines().next().unwrap()[..4].parse::<u32>().unwrap()
+        };
+        assert!(first_of("rostod.log") > first_of("rostod.log.1"));
+        assert!(first_of("rostod.log.1") > first_of("rostod.log.2"));
+        assert!(first_of("rostod.log.2") > first_of("rostod.log.3"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
