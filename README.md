@@ -20,8 +20,8 @@ and groups them into named pages. It follows your Start menu, so there is nothin
 
 - **Pages.** Apps live on named pages. The first page is always "Dock"; it can't be renamed or
   deleted. Open the page menu to switch pages, and add, rename or delete the others.
-- **Apps.** The app list follows the Start menu: shortcuts are checked every 3 seconds and Store
-  apps every minute, so new installs show up on their own. You can also drop a file or shortcut on
+- **Apps.** The app list follows the Start menu: the Start menu's folders are watched, so a
+  new install shows up within a couple of seconds, and Store apps are read again every few minutes. You can also drop a file or shortcut on
   the dock to add it, and apps you drop are kept.
 - **Right-click an app** for Move to page, Copy to page and Remove from this page. Apps that come
   from a shortcut also offer Run as administrator and Open file location.

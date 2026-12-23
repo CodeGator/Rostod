@@ -158,7 +158,8 @@ fn finish(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
     apps
 }
 
-fn shortcut_roots() -> Vec<PathBuf> {
+/// The Start menu folders the shortcuts are read from, for those that exist.
+pub fn shortcut_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut push = |base: Option<String>, tail: &str| {
         if let Some(base) = base {

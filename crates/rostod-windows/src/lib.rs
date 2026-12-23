@@ -19,3 +19,4 @@ pub mod taskbar;
 pub mod text;
 pub mod tray;
 pub mod wallpaper;
+pub mod watch;

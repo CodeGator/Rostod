@@ -40,8 +40,10 @@ Behaviour worth knowing:
   another program holds the default.
 - Summon (shortcut, second launch, tray click) brings the dock out of hiding for 5 seconds and
   opens the page menu.
-- The app list follows the Start menu: the shortcuts are checked every 3 seconds and read again
-  when they change; Store apps are read again every minute. Apps dropped on the dock are kept.
+- The app list follows the Start menu: the Start menu's folders are watched
+  (`watch.rs`, `ReadDirectoryChangesW`), and the shortcuts are read again 1.5 seconds after the last change and
+  checked once a minute in case a change was missed; Store apps are read again every 5 minutes (they have no
+  folder to watch). Apps dropped on the dock are kept.
 - Right-clicking an app: Move to page, Copy to page, Remove from this page, and for shortcut
   apps Run as administrator and Open file location.
 - Start at sign-in does nothing from a development build, by the old rule (a `target` build must

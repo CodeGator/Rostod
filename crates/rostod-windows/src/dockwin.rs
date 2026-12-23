@@ -11,10 +11,10 @@
 //! The approach is MacDock's (MIT, https://github.com/GodrezJr2/MacDock).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -59,6 +59,7 @@ use crate::monitors::{self, WorkArea};
 use crate::paths;
 use crate::text;
 use crate::wallpaper;
+use crate::watch;
 
 /// `WM_MOUSELEAVE`, which the headers keep in a part of the API the dock has no other use for.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -83,8 +84,12 @@ const REFRESH_MS: u32 = 30_000;
 const ANIM_TIMER: usize = 2;
 const ANIM_MS: u32 = 16;
 /// How often the Start menu is checked for new or removed apps, and after how many checks the Store apps are read again.
-const WATCH_SECS: u64 = 3;
-const STORE_EVERY: u32 = 20;
+/// How often the Start menu is looked at even when the system has reported nothing.
+const SAFETY_POLL: Duration = Duration::from_secs(60);
+/// How long the Start menu must be quiet before a burst of changes (an install) is read.
+const SETTLE: Duration = Duration::from_millis(1500);
+/// How often the Store apps are read again.
+const STORE_EVERY: Duration = Duration::from_secs(300);
 /// Looks at where the pointer is while the dock hides itself.
 const AUTO_TIMER: usize = 3;
 const AUTO_MS: u32 = 80;
@@ -181,6 +186,20 @@ struct Shared {
     known: Vec<AppEntry>,
     /// The dock file exists but could not be read: it is left alone, and saves go to `dock.new`.
     unreadable: bool,
+}
+
+/// Swap what one source (the Start menu's shortcuts, or the Store apps) gave before for what it gives now. `keys` are
+/// the keys that source gave last time; anything else in `known` (a dropped file) stays, and an app already there
+/// is not added twice.
+fn replace_source(known: &mut Vec<AppEntry>, keys: &mut HashSet<String>, fresh: Vec<AppEntry>) {
+    known.retain(|e| !keys.contains(&e.key));
+    *keys = fresh.iter().map(|e| e.key.clone()).collect();
+    let mut have: HashSet<String> = known.iter().map(|e| e.key.clone()).collect();
+    for app in fresh {
+        if have.insert(app.key.clone()) {
+            known.push(app);
+        }
+    }
 }
 
 fn list_path() -> Option<std::path::PathBuf> {
@@ -631,16 +650,25 @@ fn run(handle: Handle) {
         // The Start menu's shortcuts are quick to read. Store apps take a while, so they join in when found.
         let shortcuts = apps::build_index();
         let mut fingerprint = apps::shortcut_roots_fingerprint();
-        let mut shortcut_keys: Vec<String> = shortcuts.iter().map(|e| e.key.clone()).collect();
+        let mut shortcut_keys: HashSet<String> = shortcuts.iter().map(|e| e.key.clone()).collect();
         if let Ok(mut shared) = handle.shared.lock() {
             shared.known = shortcuts;
         }
-        // Keeps the list of apps true to what is installed: the shortcuts are looked at every few seconds and read
-        // again when they change; the Store apps, which are slower to find, are read again every minute.
+        // Keeps the list of apps true to what is installed. The Start menu's folders are watched, so a change is
+        // heard as it happens and nothing runs while there is none; they are also looked at once a minute, in case
+        // the system missed one. The Store apps, which are slow to find and have no folder to watch, are read
+        // again every few minutes.
+        let (heard, changes) = std::sync::mpsc::channel::<()>();
+        let notify = heard.clone();
+        watch::directories(apps::shortcut_roots(), move || {
+            let _ = notify.send(());
+        });
         let later = handle.clone();
         std::thread::spawn(move || {
-            let mut store_keys: Vec<String> = Vec::new();
-            let mut since_store = STORE_EVERY;
+            // Held so the channel stays open even if no folder could be watched.
+            let _open = heard;
+            let mut store_keys: HashSet<String> = HashSet::new();
+            let mut next_store = Instant::now();
             loop {
                 let mut changed = false;
                 let now = apps::shortcut_roots_fingerprint();
@@ -648,33 +676,19 @@ fn run(handle: Handle) {
                     fingerprint = now;
                     apps::build_index()
                 });
-                let fresh_store = (since_store >= STORE_EVERY).then(|| {
-                    since_store = 0;
-                    apps::store_apps()
+                let fresh_store = (Instant::now() >= next_store).then(|| {
+                    let list = apps::store_apps();
+                    next_store = Instant::now() + STORE_EVERY;
+                    list
                 });
                 if fresh_shortcuts.is_some() || fresh_store.is_some() {
                     if let Ok(mut shared) = later.shared.lock() {
-                        // what came from a source being re-read goes; anything else (dropped files) stays
                         if let Some(list) = fresh_shortcuts {
-                            let old = std::mem::take(&mut shortcut_keys);
-                            shared.known.retain(|e| !old.contains(&e.key));
-                            shortcut_keys = list.iter().map(|e| e.key.clone()).collect();
-                            for app in list {
-                                if !shared.known.iter().any(|k| k.key == app.key) {
-                                    shared.known.push(app);
-                                }
-                            }
+                            replace_source(&mut shared.known, &mut shortcut_keys, list);
                             changed = true;
                         }
                         if let Some(list) = fresh_store {
-                            let old = std::mem::take(&mut store_keys);
-                            shared.known.retain(|e| !old.contains(&e.key));
-                            store_keys = list.iter().map(|e| e.key.clone()).collect();
-                            for app in list {
-                                if !shared.known.iter().any(|k| k.key == app.key) {
-                                    shared.known.push(app);
-                                }
-                            }
+                            replace_source(&mut shared.known, &mut store_keys, list);
                             changed = true;
                         }
                     }
@@ -682,8 +696,13 @@ fn run(handle: Handle) {
                 if changed {
                     later.poke();
                 }
-                std::thread::sleep(std::time::Duration::from_secs(WATCH_SECS));
-                since_store += 1;
+                let wait = next_store
+                    .saturating_duration_since(Instant::now())
+                    .min(SAFETY_POLL);
+                if changes.recv_timeout(wait).is_ok() {
+                    // An install writes many files: wait until it has been quiet for a moment.
+                    while changes.recv_timeout(SETTLE).is_ok() {}
+                }
             }
         });
         // The summon shortcut's presses come to the window as a message of its own.
@@ -2000,6 +2019,35 @@ pub(crate) fn present(hwnd: HWND, image: &Bgra, (x, y): (i32, i32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app(key: &str) -> AppEntry {
+        AppEntry {
+            name: key.to_string(),
+            name_lower: key.to_string(),
+            key: key.to_string(),
+            folder: None,
+            target: Target::Aumid(key.to_string()),
+        }
+    }
+
+    #[test]
+    fn a_source_re_read_replaces_only_its_own_apps() {
+        let mut known = vec![app("old"), app("kept"), app("dropped")];
+        let mut keys: HashSet<String> = ["old".to_string(), "kept".to_string()].into();
+        replace_source(&mut known, &mut keys, vec![app("kept"), app("new")]);
+        let names: Vec<&str> = known.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(
+            names,
+            ["dropped", "kept", "new"],
+            "`old` went, a dropped app stayed"
+        );
+        assert!(keys.contains("new") && !keys.contains("old"));
+        // an app another source already has is not listed twice
+        let mut other: HashSet<String> = HashSet::new();
+        replace_source(&mut known, &mut other, vec![app("new"), app("extra")]);
+        assert_eq!(known.iter().filter(|e| e.key == "new").count(), 1);
+        assert!(known.iter().any(|e| e.key == "extra"));
+    }
 
     #[test]
     fn an_unreadable_dock_file_is_never_the_save_target() {
