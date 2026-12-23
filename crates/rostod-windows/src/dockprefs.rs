@@ -670,7 +670,12 @@ unsafe extern "system" fn proc(
                         }
                         if inside(b.geo.login, x, y) {
                             let want = !b.login;
-                            let _ = startup::set(want);
+                            if let Err(why) = startup::set(want) {
+                                crate::log::note("changing start at sign-in", &why);
+                                crate::notice::show(format!(
+                                    "Rostod could not change start at sign-in: {why}"
+                                ));
+                            }
                             b.login = startup::current();
                             return Some(false);
                         }

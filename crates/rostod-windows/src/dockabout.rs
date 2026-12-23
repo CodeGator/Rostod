@@ -1014,7 +1014,9 @@ fn click(x: f32, y: f32) -> bool {
             true
         }
         Some(Hit::Open(url)) => {
-            let _ = context::open_url(&url);
+            if let Err(why) = context::open_url(&url) {
+                crate::log::note("opening a link", &why);
+            }
             false
         }
         Some(Hit::Pick(i)) => {

@@ -73,7 +73,9 @@ pub fn forget_stale() {
     if let Ok(run) =
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)
     {
-        let _ = run.delete_value(VALUE);
+        if let Err(why) = run.delete_value(VALUE) {
+            crate::log::note("clearing a stale sign-in entry", &why);
+        }
     }
 }
 

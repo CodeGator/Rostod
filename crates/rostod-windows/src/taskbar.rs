@@ -16,5 +16,7 @@ pub fn set_process_app_id() {
         .chain(std::iter::once(0))
         .collect();
     // SAFETY: `app_id` is NUL-terminated and outlives the call.
-    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr())) };
+    if let Err(why) = unsafe { SetCurrentProcessExplicitAppUserModelID(PCWSTR(app_id.as_ptr())) } {
+        crate::log::note("naming the process for the taskbar", &why);
+    }
 }

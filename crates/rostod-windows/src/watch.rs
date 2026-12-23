@@ -22,9 +22,12 @@ pub fn directories(roots: Vec<PathBuf>, changed: impl Fn() + Send + Sync + 'stat
     let changed = Arc::new(changed);
     for root in roots {
         let changed = Arc::clone(&changed);
-        let _ = std::thread::Builder::new()
+        if let Err(why) = std::thread::Builder::new()
             .name("rostod-watch".into())
-            .spawn(move || watch(&root, &*changed));
+            .spawn(move || watch(&root, &*changed))
+        {
+            crate::log::note("watching a folder", &why);
+        }
     }
 }
 

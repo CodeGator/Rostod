@@ -14,7 +14,9 @@ pub fn run(open: impl Fn() + Send + Sync + 'static, quit: impl Fn() + Send + Syn
     let menu = Menu::new();
     let open_item = MenuItem::new("Open Rostod", true, None);
     let quit_item = MenuItem::new("Quit Rostod", true, None);
-    let _ = menu.append_items(&[&open_item, &quit_item]);
+    if let Err(why) = menu.append_items(&[&open_item, &quit_item]) {
+        crate::log::note("building the tray menu", &why);
+    }
     let open_id = open_item.id().0.clone();
     let quit_id = quit_item.id().0.clone();
 

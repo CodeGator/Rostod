@@ -12,7 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -55,7 +55,9 @@ use crate::dockpaint::{self, Layout, BOTTOM};
 use crate::dockprefs;
 use crate::glass::Bgra;
 use crate::icons::{self, Pixels};
+use crate::log;
 use crate::monitors::{self, WorkArea};
+use crate::notice;
 use crate::paths;
 use crate::text;
 use crate::wallpaper;
@@ -234,36 +236,57 @@ fn save_path(unreadable: bool) -> Option<std::path::PathBuf> {
 
 /// Keep the file about to be replaced as `dock.bak` (and, once per version, `dock.<version>.bak`), in the
 /// local folder, so a bad write can be undone by copying one back.
-fn back_up(path: &std::path::Path) {
+fn back_up(path: &std::path::Path) -> std::io::Result<()> {
     if !path.is_file() {
-        return;
+        return Ok(());
     }
     let Some(dir) = paths::local_dir() else {
-        return;
+        return Ok(());
     };
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::copy(path, dir.join("dock.bak"));
+    std::fs::create_dir_all(&dir)?;
+    std::fs::copy(path, dir.join("dock.bak"))?;
     let versioned = dir.join(format!("dock.{}.bak", env!("CARGO_PKG_VERSION")));
     if !versioned.exists() {
-        let _ = std::fs::copy(path, versioned);
+        std::fs::copy(path, versioned)?;
     }
+    Ok(())
 }
+
+/// Whether the last save failed, so the user is told once when saving stops working, not at every change after.
+static SAVE_FAILED: AtomicBool = AtomicBool::new(false);
 
 fn save_file(file: &DockFile, unreadable: bool) {
     let Some(path) = save_path(unreadable) else {
         return;
     };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    match write_file(&path, file, unreadable) {
+        Ok(()) => SAVE_FAILED.store(false, Ordering::Relaxed),
+        Err(why) => {
+            log::note("saving the dock", &why);
+            if !SAVE_FAILED.swap(true, Ordering::Relaxed) {
+                notice::show(format!(
+                    "Rostod could not save your pages and apps ({why}).\n\nWhat you change now will be lost when \
+                     Rostod closes. It will try again at your next change."
+                ));
+            }
+        }
     }
+}
+
+fn write_file(path: &std::path::Path, file: &DockFile, unreadable: bool) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // The copy is a courtesy: a full or locked local folder must not stop the real file being saved.
     if !unreadable {
-        back_up(&path);
+        if let Err(why) = back_up(path) {
+            log::note("backing up the dock", &why);
+        }
     }
     // Written beside the file and moved over it, so a crash cannot leave half a file.
     let temp = path.with_extension("tmp");
-    if std::fs::write(&temp, list_file::render(file)).is_ok() {
-        let _ = std::fs::rename(&temp, &path);
-    }
+    std::fs::write(&temp, list_file::render(file))?;
+    std::fs::rename(&temp, path)
 }
 
 /// A way to ask the dock about, and change, its list from any thread.
@@ -478,11 +501,22 @@ impl Dock {
             hwnd: Arc::new(AtomicIsize::new(0)),
         };
         let _ = GLOBAL.set(handle.clone());
+        if unreadable {
+            let why = "the file exists but could not be read";
+            log::note("reading the dock", &why);
+            notice::show(format!(
+                "Rostod could not read your saved pages and apps ({why}).\n\nThe file has been left as it is, and \
+                 what you change now is kept in a file called dock.new beside it."
+            ));
+        }
         let thread_handle = handle.clone();
-        std::thread::Builder::new()
+        if let Err(why) = std::thread::Builder::new()
             .name("rostod-dock".into())
             .spawn(move || run(thread_handle))
-            .ok();
+        {
+            log::note("starting the dock's window", &why);
+            notice::show(format!("Rostod could not start its dock ({why})."));
+        }
         Dock { handle }
     }
 
@@ -964,6 +998,14 @@ const NEW_PAGE: u32 = 1;
 const DELETE_PAGE: u32 = 2;
 const REMOVE_APP: u32 = 1;
 
+/// Say so, in the log and to the user, if something they asked for could not be done.
+fn report(what: &str, result: Result<(), String>) {
+    if let Err(why) = result {
+        log::note(what, &why);
+        notice::show(why);
+    }
+}
+
 /// A click on item `item`: the launcher opens the page menu, the button the dock's menu, an arrow moves along the
 /// apps, and an app starts.
 fn activate(item: usize) {
@@ -972,8 +1014,7 @@ fn activate(item: usize) {
         Some(Slot::Menu) => dock_menu(),
         Some(Slot::App(_)) => {
             if let Some(entry) = entry_at(item) {
-                // A launch the shell refuses has nowhere to say so yet.
-                let _ = context::launch(&entry);
+                report("starting an app", context::launch(&entry));
             }
         }
         _ => {}
@@ -1235,13 +1276,21 @@ fn sync_hotkey(state: &mut State, text: &str) {
     }
     state.hotkey_text = Some(text.to_string());
     if let (Some(manager), Some(old)) = (state.hotkeys.as_ref(), state.hotkey_reg.take()) {
-        let _ = manager.unregister(old);
+        if let Err(why) = manager.unregister(old) {
+            log::note("releasing the old summon shortcut", &why);
+        }
     }
     if text.is_empty() {
         return;
     }
     if state.hotkeys.is_none() {
-        state.hotkeys = GlobalHotKeyManager::new().ok();
+        state.hotkeys = match GlobalHotKeyManager::new() {
+            Ok(manager) => Some(manager),
+            Err(why) => {
+                log::note("starting the summon shortcut's manager", &why);
+                None
+            }
+        };
     }
     let (Some(manager), Some(key)) = (
         state.hotkeys.as_ref(),
@@ -1445,12 +1494,11 @@ fn app_menu(item: usize) {
         work,
         on_pick: Box::new(move |id| match id {
             REMOVE_APP => handle.remove(&entry.key),
-            RUN_ADMIN => {
-                let _ = context::run_as_admin(&entry);
-            }
-            OPEN_LOCATION => {
-                let _ = context::open_location(&entry);
-            }
+            RUN_ADMIN => report(
+                "starting an app as administrator",
+                context::run_as_admin(&entry),
+            ),
+            OPEN_LOCATION => report("opening an app's folder", context::open_location(&entry)),
             MOVE_APP => page_picker(entry, names, current, true),
             COPY_APP => page_picker(entry, names, current, false),
             _ => {}
@@ -2047,6 +2095,24 @@ mod tests {
         replace_source(&mut known, &mut other, vec![app("new"), app("extra")]);
         assert_eq!(known.iter().filter(|e| e.key == "new").count(), 1);
         assert!(known.iter().any(|e| e.key == "extra"));
+    }
+
+    #[test]
+    fn a_save_says_when_it_fails_and_leaves_no_half_file() {
+        let dir = std::env::temp_dir().join(format!("rostod-save-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = DockFile::default();
+
+        // `unreadable` keeps the test out of the backup folder, which is the profile's.
+        let ok = dir.join("dock");
+        write_file(&ok, &file, true).expect("a folder that can be made");
+        assert!(ok.is_file() && !ok.with_extension("tmp").exists());
+
+        // a file where the folder should be: the save cannot happen, and says so
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        assert!(write_file(&blocker.join("dock"), &file, true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
