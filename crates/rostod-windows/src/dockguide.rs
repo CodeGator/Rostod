@@ -56,8 +56,8 @@ const GUIDE: &[Section] = &[
     Section {
         title: "Pages",
         text: &[
-            "Apps live on named pages, so you can keep a set for work, one for music and so on. The first \
-             page is called Dock. It is always there, and it can be neither renamed nor deleted.",
+            "Apps live on named pages, so you can keep a set for work, one for music and so on. The name of \
+             the page being shown is written small under the icons. The first page is called Dock. It is always there, and it can be neither renamed nor deleted.",
             "\u{2022} Switch page: Click the page button and choose a page. The page being shown has a tick.",
             "\u{2022} New page: Open the menu button's menu and choose New page…, type a name and press Enter. \
              Esc adds nothing. The page starts empty and is shown at once.",

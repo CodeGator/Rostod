@@ -17,6 +17,8 @@ pub const SIDE: f32 = 10.0;
 /// PAD it already has above it, plus the lift).
 pub const TOP: f32 = 72.0;
 pub const BOTTOM: f32 = 6.0;
+/// The room under the icons, inside the plate, for the name of the page being shown (on top of the padding).
+pub const CAPTION: f32 = 14.0;
 /// The lens band at the plate's rim.
 pub const BAND: f32 = 16.0;
 
@@ -43,6 +45,8 @@ pub struct Layout {
     /// The item the divider follows, if there is one.
     pub divider_after: Option<usize>,
     pub pad: f32,
+    /// The extra room the plate has under (or, at the top of the screen, below) the icons for the page's name.
+    pub caption: f32,
     pub radius: f32,
     /// The plate's top and height; it is as tall at any magnification.
     pub plate_y: f32,
@@ -80,16 +84,17 @@ impl Layout {
             scale: s,
             count,
             w: w as i32,
-            h: ((TOP + PAD * 2.0 + ICON + BOTTOM) * s).ceil() as i32,
+            h: ((TOP + PAD * 2.0 + ICON + CAPTION + BOTTOM) * s).ceil() as i32,
             icon,
             gap,
             divider,
             divider_after,
             pad,
+            caption: CAPTION * s,
             radius: RADIUS * s,
             plate_y: TOP * s,
             flip: false,
-            plate_h: (ICON + PAD * 2.0) * s,
+            plate_h: (ICON + PAD * 2.0 + CAPTION) * s,
             rest_centres: (0..count)
                 .map(|i| {
                     let after_divider = match divider_after {
@@ -161,7 +166,7 @@ impl Layout {
         let foot = if self.flip {
             self.plate_y + self.pad
         } else {
-            self.plate_y + self.plate_h - self.pad
+            self.plate_y + self.plate_h - self.pad - self.caption
         };
         let mut x = plate_x + self.pad;
         let mut divider_x = None;
@@ -217,7 +222,7 @@ impl Frame {
             let bottom = layout.plate_y + layout.pad + tallest + 6.0;
             y < 0.0 || y > bottom
         } else {
-            let top = layout.plate_y + layout.plate_h - layout.pad - tallest - 6.0;
+            let top = layout.plate_y + layout.plate_h - layout.pad - layout.caption - tallest - 6.0;
             y < top || y > layout.h as f32
         };
         if x < px || x > px + pw || out {
@@ -557,6 +562,23 @@ fn glow(img: &mut Bgra, (cx, cy): (f32, f32), radius: f32, alpha: f32) {
     }
 }
 
+/// The name of the page being shown, small, centred under the icons (above them, from the screen's top edge, the
+/// plate's far side) in the room the plate keeps for it. `fade` (1 at rest, 0 when an icon is raised towards it) lets
+/// it give way to a magnified icon.
+pub fn draw_caption(img: &mut Bgra, layout: &Layout, frame: &Frame, text: &Bgra, fade: f32) {
+    if fade < 0.03 {
+        return;
+    }
+    let (px, py, pw, ph) = frame.plate;
+    // the text bitmap has a 2 px margin of its own
+    let (tw, th) = (text.w as f32 - 4.0, text.h as f32 - 4.0);
+    // the strip between the icons and the plate's edge
+    let zone = layout.pad + layout.caption;
+    let x = px + (pw - tw) / 2.0;
+    let y = py + ph - zone + (zone - th) / 2.0;
+    blit_over(img, text, x as i32 - 2, y as i32 - 2, 0.78 * fade);
+}
+
 /// The name label over the icon the pointer is on: a dark pill with the name in it, just clear of the icon (below it
 /// in a dock at the top), fading with the icon's glow. `labels` line up with `frame.icons`.
 pub fn draw_labels(
@@ -691,7 +713,7 @@ pub fn compose_with(
         let top = if layout.flip {
             layout.plate_y + layout.pad + layout.icon * 0.15
         } else {
-            layout.plate_y + layout.plate_h - layout.pad - layout.icon * 0.85
+            layout.plate_y + layout.plate_h - layout.pad - layout.caption - layout.icon * 0.85
         };
         fill_rrect(
             &mut img,
@@ -1021,6 +1043,40 @@ mod tests {
         assert_eq!(frame.icon_at(&down, (x, down.h as f32 - 1.0)), None);
         assert!(down.in_zone(1.0) && !down.in_zone(down.h as f32 - 1.0));
         assert!(up.in_zone(up.h as f32 - 1.0) && !up.in_zone(1.0));
+    }
+
+    #[test]
+    fn the_page_name_is_drawn_in_the_strip_under_the_icons_and_gives_way_to_a_raised_icon() {
+        let name = crate::text::render("Work", crate::text::Font::ui(10), (255, 255, 255)).unwrap();
+        for flip in [false, true] {
+            let layout = Layout::new(4, 1.0).flipped(flip);
+            let frame = layout.frame(&[]);
+            let wall = wallpaper(layout.w as u32, layout.h as u32);
+            let plate = render_plate(&layout, &frame, Some(&wall)).unwrap();
+            let icons = [None, None, None, None];
+            let bare = compose(&layout, &frame, &plate, &icons, &[0.0; 4]);
+            let mut named = bare.clone();
+            draw_caption(&mut named, &layout, &frame, &name, 1.0);
+            // what changed is under the icons (above them, for a dock at the top, is the plate's edge) and inside the plate
+            let (px, py, pw, ph) = frame.plate;
+            let icon_bottom = frame.icons[0].foot + if flip { frame.icons[0].size } else { 0.0 };
+            let mut changed = 0;
+            for y in 0..bare.h {
+                for x in 0..bare.w {
+                    let o = ((y * bare.w + x) * 4) as usize;
+                    if bare.data[o..o + 4] != named.data[o..o + 4] {
+                        changed += 1;
+                        let (fx, fy) = (x as f32, y as f32);
+                        assert!(fx >= px && fx <= px + pw && fy >= icon_bottom && fy <= py + ph);
+                    }
+                }
+            }
+            assert!(changed > 20, "the name is drawn ({changed} px)");
+            // an icon raised towards it hides it
+            let mut hidden = bare.clone();
+            draw_caption(&mut hidden, &layout, &frame, &name, 0.0);
+            assert_eq!(hidden, bare);
+        }
     }
 
     #[test]

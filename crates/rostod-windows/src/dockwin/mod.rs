@@ -85,6 +85,8 @@ use motion::*;
 use shortcut::*;
 
 /// `WM_MOUSELEAVE`, which the headers keep in a part of the API the dock has no other use for.
+/// What marks a `label_art` key as the page caption's (the same words drawn smaller are another picture).
+const CAPTION_KEY: &str = "\u{1}caption:";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Posted to the window when something it shows may have changed: a new place, or a change to the docked list.
 const WM_SPEC: u32 = WM_APP + 1;
@@ -234,6 +236,8 @@ struct State {
     /// The label for each place in the row, and those drawn so far (by label).
     labels: Vec<String>,
     label_art: HashMap<String, Bgra>,
+    /// The key in `label_art` of the shown page's name, for the caption under the icons.
+    caption: String,
     /// The apps sliding in after a scroll: how far there is left to go (1 to 0), and which way they come from.
     scroll_anim: f32,
     scroll_dir: f32,
@@ -329,6 +333,7 @@ fn run(handle: Handle) {
                 last_tick: Instant::now(),
                 labels: Vec::new(),
                 label_art: HashMap::new(),
+                caption: String::new(),
                 scroll_anim: 0.0,
                 scroll_dir: 1.0,
                 repeat: None,
@@ -713,6 +718,15 @@ fn redraw(hwnd: HWND) {
                 }
             }
         }
+        // the page's name under the icons, smaller
+        let caption = text::Font::ui((10.5 * scale).round() as i32);
+        state.caption = format!("{CAPTION_KEY}{page_name}");
+        if !page_name.is_empty() && !state.label_art.contains_key(&state.caption) {
+            if let Some(art) = text::render(&page_name, caption, (255, 255, 255)) {
+                let key = state.caption.clone();
+                state.label_art.insert(key, art);
+            }
+        }
         Some((place, entries, slots, prefs))
     }) else {
         return;
@@ -911,6 +925,10 @@ fn paint(hwnd: HWND) {
             .map(|l| state.label_art.get(l))
             .collect();
         dockpaint::draw_labels(&mut image, layout, &frame, &labels, &state.glows);
+        if let Some(art) = state.label_art.get(&state.caption) {
+            let raised = state.glows.iter().copied().fold(0.0, f32::max);
+            dockpaint::draw_caption(&mut image, layout, &frame, art, 1.0 - raised);
+        }
         drag::decorate(&mut image, layout, &frame, state);
         if state.reveal < 0.999 {
             image = dockpaint::hiding(&image, layout, state.reveal);
