@@ -1,0 +1,266 @@
+//! The dock's public face: the shared list of apps, the handle other threads use to change it, and the running
+//! window.
+
+use super::*;
+
+/// The dock's pages and the apps it can be resolved against. Shared between the dock's thread and whoever edits it.
+pub(super) struct Shared {
+    /// The pages, the apps on each, and which one is shown.
+    pub(super) file: DockFile,
+    /// Every app the dock knows how to launch and draw: the Start menu's shortcuts, Store apps once they are found,
+    /// and anything added from outside.
+    pub(super) known: Vec<AppEntry>,
+    /// The dock file exists but could not be read: it is left alone, and saves go to `dock.new`.
+    pub(super) unreadable: bool,
+}
+
+/// What putting an app on another page does to the page it came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    /// Leave it on the page it came from too.
+    Copy,
+    /// Take it off the page it came from.
+    Move,
+}
+
+/// A way to ask the dock about, and change, its list from any thread.
+#[derive(Clone)]
+pub struct Handle {
+    pub(super) shared: Arc<Mutex<Shared>>,
+    pub(super) hwnd: Arc<AtomicIsize>,
+}
+
+pub(super) static GLOBAL: OnceLock<Handle> = OnceLock::new();
+
+/// The running dock's handle, if one was started.
+pub fn global() -> Option<Handle> {
+    GLOBAL.get().cloned()
+}
+
+impl Handle {
+    /// The dock's preferences.
+    pub fn prefs(&self) -> Prefs {
+        self.shared
+            .lock()
+            .map(|s| s.file.prefs.clone())
+            .unwrap_or_default()
+    }
+
+    /// Change the dock's preferences.
+    pub fn set_prefs(&self, prefs: Prefs) {
+        self.edit(|s| {
+            let changed = s.file.prefs != prefs;
+            s.file.prefs = prefs;
+            changed
+        });
+    }
+
+    /// Whether the app with this key is on the page being shown.
+    pub fn docked(&self, key: &str) -> bool {
+        self.shared.lock().map(|s| s.file.has(key)).unwrap_or(false)
+    }
+
+    /// Put an app at the end of the page being shown.
+    pub fn add(&self, entry: &AppEntry) {
+        self.edit(|s| {
+            if !s.known.iter().any(|e| e.key == entry.key) {
+                s.known.push(entry.clone());
+            }
+            let page = s.file.current;
+            s.file.add(page, &entry.key)
+        });
+    }
+
+    /// Take an app off the page being shown (it stays on any other page it is on).
+    pub fn remove(&self, key: &str) {
+        self.edit(|s| {
+            let page = s.file.current;
+            s.file.remove(page, key)
+        });
+    }
+
+    /// Show page `page`.
+    pub fn switch_to(&self, page: usize) {
+        self.edit(|s| {
+            let changed = page < s.file.pages.len() && s.file.current != page;
+            if changed {
+                s.file.current = page;
+            }
+            changed
+        });
+    }
+
+    /// Add an empty page and show it.
+    pub fn new_page(&self) {
+        self.edit(|s| {
+            s.file.new_page();
+            true
+        });
+    }
+
+    /// Put an app on page `page` as well (`Copy`), or instead of the page being shown (`Move`).
+    pub fn send_to(&self, key: &str, page: usize, how: Transfer) {
+        self.edit(|s| {
+            let from = s.file.current;
+            if page >= s.file.pages.len() || page == from {
+                return false;
+            }
+            let added = s.file.add(page, key);
+            let removed = how == Transfer::Move && s.file.remove(from, key);
+            added || removed
+        });
+    }
+
+    /// Rename the page being shown.
+    pub fn rename_current_page(&self, name: &str) {
+        self.edit(|s| {
+            let page = s.file.current;
+            s.file.rename_page(page, name)
+        });
+    }
+
+    /// Delete the page being shown, unless it is the only one.
+    pub fn delete_current_page(&self) {
+        self.edit(|s| {
+            let page = s.file.current;
+            s.file.delete_page(page)
+        });
+    }
+
+    /// Every app the dock knows, by name.
+    pub fn catalogue(&self) -> Vec<AppEntry> {
+        let mut all: Vec<AppEntry> = self
+            .shared
+            .lock()
+            .map(|s| s.known.clone())
+            .unwrap_or_default();
+        all.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
+        all
+    }
+
+    /// The pages' names and the shown one's place.
+    pub fn pages(&self) -> (Vec<String>, usize) {
+        self.shared
+            .lock()
+            .map(|s| {
+                (
+                    s.file.pages.iter().map(|t| t.name.clone()).collect(),
+                    s.file.current,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Change the file under the lock; if `change` says it did, save it and have the window draw again.
+    fn edit(&self, change: impl FnOnce(&mut Shared) -> bool) {
+        let changed = self
+            .shared
+            .lock()
+            .map(|mut s| {
+                let changed = change(&mut s);
+                if changed {
+                    store::save_file(&s.file, s.unreadable);
+                }
+                changed
+            })
+            .unwrap_or(false);
+        if changed {
+            self.poke();
+        }
+    }
+
+    /// Bring the dock forward: out of hiding, with its page menu open (what the shortcut does).
+    pub fn summon(&self) {
+        self.post(WM_SUMMON);
+    }
+
+    /// Throw the cached icons away and draw every one again from the shell.
+    pub fn refresh_icons(&self) {
+        icons::clear();
+        self.post(WM_FRESH_ICONS);
+    }
+
+    /// Close the dock's window and wait until it is gone, so what it reserved on the screen is given back.
+    pub fn close(&self) {
+        let hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            // SAFETY: `hwnd` is the dock's own window, which stays valid until it is destroyed (the handle is
+            // cleared then). `WM_CLOSE` carries no pointers, and the window's thread handles it.
+            unsafe {
+                let _ = SendMessageW(
+                    HWND(hwnd as *mut _),
+                    WM_CLOSE,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(0)),
+                );
+            }
+        }
+    }
+
+    /// Ask the window to draw again.
+    pub(super) fn poke(&self) {
+        self.post(WM_SPEC);
+        // Before the window exists it draws once it is up.
+    }
+
+    /// Post `message` (one that carries no data) to the dock's window; nothing happens before the window exists
+    /// or after it is gone.
+    fn post(&self, message: u32) {
+        let hwnd = self.hwnd.load(Ordering::Acquire);
+        if hwnd != 0 {
+            // SAFETY: `hwnd` was stored from the dock's own window and is zeroed when that window is destroyed.
+            // `PostMessageW` may be called from any thread, and the message carries no pointers.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// The running dock window. Dropping it closes the window.
+pub struct Dock {
+    handle: Handle,
+}
+
+impl Dock {
+    /// Start the window's thread; the dock shows as soon as it is up.
+    pub fn start() -> Dock {
+        let (file, unreadable) = store::load_file();
+        let handle = Handle {
+            shared: Arc::new(Mutex::new(Shared {
+                file,
+                known: Vec::new(),
+                unreadable,
+            })),
+            hwnd: Arc::new(AtomicIsize::new(0)),
+        };
+        let _ = GLOBAL.set(handle.clone());
+        if unreadable {
+            let why = "the file exists but could not be read";
+            log::note("reading the dock", &why);
+            notice::show(format!(
+                "Rostod could not read your saved pages and apps ({why}).\n\nThe file has been left as it is, and \
+                 what you change now is kept in a file called dock.new beside it."
+            ));
+        }
+        let thread_handle = handle.clone();
+        if let Err(why) = std::thread::Builder::new()
+            .name("rostod-dock".into())
+            .spawn(move || run(thread_handle))
+        {
+            log::note("starting the dock's window", &why);
+            notice::show(format!("Rostod could not start its dock ({why})."));
+        }
+        Dock { handle }
+    }
+
+    pub fn handle(&self) -> Handle {
+        self.handle.clone()
+    }
+}
+
+impl Drop for Dock {
+    fn drop(&mut self) {
+        self.handle.post(WM_CLOSE);
+    }
+}
