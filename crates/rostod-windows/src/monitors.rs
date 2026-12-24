@@ -6,8 +6,8 @@
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, DISPLAY_DEVICEW,
+    HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -19,8 +19,14 @@ const PRIMARY: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
-    /// `\\.\DISPLAY1` style device name, which is what the settings store.
+    /// `\\.\DISPLAY1` style device name. Windows hands these out afresh as it starts, so with two displays
+    /// `DISPLAY1` can be a different screen after a restart; see `id`.
     pub device: String,
+    /// What the screen itself says it is (`DELD124`, its EDID's maker and product), which does not change from one
+    /// start to the next. Empty if Windows will not say.
+    pub id: String,
+    /// The screen's name as people know it (`DELL S3422DWG`), or empty.
+    pub name: String,
     pub primary: bool,
     /// Usable area in physical pixels: the taskbar is excluded.
     pub work: WorkArea,
@@ -36,6 +42,21 @@ pub struct WorkArea {
 }
 
 impl Monitor {
+    /// How the settings spell this screen: its own id when it has one, else its device name.
+    pub fn key(&self) -> &str {
+        if self.id.is_empty() {
+            &self.device
+        } else {
+            &self.id
+        }
+    }
+
+    /// Whether `text`, as the settings spell a screen, names this one.
+    pub fn is(&self, text: &str) -> bool {
+        self.device.eq_ignore_ascii_case(text)
+            || (!self.id.is_empty() && self.id.eq_ignore_ascii_case(text))
+    }
+
     pub fn label(&self) -> String {
         let name = self.device.trim_start_matches(r"\\.\");
         let w = (self.work.w as f32 / self.scale).round() as i32;
@@ -69,9 +90,7 @@ pub fn resolve(all: &[Monitor], choice: &MonitorChoice) -> Option<Monitor> {
             all.iter()
                 .find(|monitor| monitor.device.eq_ignore_ascii_case(&wanted.device))
         }),
-        MonitorChoice::Device(device) => all
-            .iter()
-            .find(|monitor| monitor.device.eq_ignore_ascii_case(device)),
+        MonitorChoice::Device(device) => all.iter().find(|monitor| monitor.is(device)),
     };
 
     picked
@@ -106,10 +125,14 @@ fn info(hmon: HMONITOR) -> Option<Monitor> {
         let scale = if dx == 0 { 1.0 } else { dx as f32 / 96.0 };
 
         let work = raw.monitorInfo.rcWork;
+        let device = String::from_utf16_lossy(&raw.szDevice)
+            .trim_end_matches('\0')
+            .to_string();
+        let (id, name) = screen_identity(&raw.szDevice);
         Some(Monitor {
-            device: String::from_utf16_lossy(&raw.szDevice)
-                .trim_end_matches('\0')
-                .to_string(),
+            device,
+            id,
+            name,
             primary: raw.monitorInfo.dwFlags & PRIMARY != 0,
             work: WorkArea {
                 x: work.left,
@@ -119,6 +142,33 @@ fn info(hmon: HMONITOR) -> Option<Monitor> {
             },
             scale,
         })
+    }
+}
+
+/// The screen plugged into a display device: `(id, name)`, such as `("DELD124", "DELL S3422DWG")`. The id is the
+/// middle part of `MONITOR\DELD124\{...}\0001`.
+fn screen_identity(device: &[u16]) -> (String, String) {
+    // SAFETY: `device` is the NUL-ended name Windows gave us, and `screen` has `cb` set and outlives the call.
+    unsafe {
+        let mut screen = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        if !EnumDisplayDevicesW(windows::core::PCWSTR(device.as_ptr()), 0, &mut screen, 0).as_bool()
+        {
+            return (String::new(), String::new());
+        }
+        let text = |raw: &[u16]| {
+            String::from_utf16_lossy(raw)
+                .trim_end_matches('\0')
+                .to_string()
+        };
+        let id = text(&screen.DeviceID)
+            .split('\\')
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        (id, text(&screen.DeviceString))
     }
 }
 
@@ -182,6 +232,8 @@ mod tests {
     fn monitor(device: &str, primary: bool) -> Monitor {
         Monitor {
             device: device.to_string(),
+            id: String::new(),
+            name: String::new(),
             primary,
             work: WorkArea {
                 x: 0,
@@ -198,6 +250,20 @@ mod tests {
             monitor(r"\\.\DISPLAY2", false),
             monitor(r"\\.\DISPLAY1", true),
         ]
+    }
+
+    #[test]
+    fn a_screen_is_found_by_its_own_id_when_the_device_names_swap() {
+        let mut upper = monitor(r"\\.\DISPLAY1", false);
+        upper.id = "GNV".into();
+        let mut lower = monitor(r"\\.\DISPLAY2", true);
+        lower.id = "DELD124".into();
+        let all = vec![upper, lower];
+        let picked = resolve(&all, &MonitorChoice::Device("GNV".into())).unwrap();
+        assert_eq!(picked.device, r"\\.\DISPLAY1");
+        // an old settings file still names the device
+        let old = resolve(&all, &MonitorChoice::Device(r"\\.\display2".into())).unwrap();
+        assert_eq!(old.id, "DELD124");
     }
 
     #[test]

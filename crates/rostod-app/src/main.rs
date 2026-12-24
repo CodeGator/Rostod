@@ -86,6 +86,12 @@ fn main() {
         }
     };
 
+    // Said in the log, so that a start nobody saw can be told from one that never happened.
+    rostod_windows::log::note(
+        "starting",
+        &std::env::args().skip(1).collect::<Vec<_>>().join(" "),
+    );
+
     // A sign-in entry left by another copy — an install that moved, or a
     // development build, whose console would open at every login — is cleared.
     startup::forget_stale();

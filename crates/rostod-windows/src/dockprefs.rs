@@ -270,28 +270,39 @@ pub fn reanchor(anchor: Anchor, work: WorkArea) {
     }
 }
 
-/// A display's name for the button: `Primary`, or `DISPLAY2` for `\\.\DISPLAY2`.
-fn monitor_name(choice: &MonitorChoice) -> String {
-    match choice {
-        MonitorChoice::Device(device) => device.trim_start_matches(r"\\.\").to_string(),
-        _ => "Primary".to_string(),
-    }
+/// The displays in the order the button goes through them: the primary one first, then the rest left to right.
+fn ordered(all: &[monitors::Monitor]) -> Vec<&monitors::Monitor> {
+    let mut list: Vec<&monitors::Monitor> = all.iter().collect();
+    list.sort_by_key(|m| (!m.primary, m.work.x, m.work.y));
+    list
 }
 
-/// The display after `current`: the primary one, then each of `devices` in turn, then round again.
-fn next_monitor(current: &MonitorChoice, devices: &[String]) -> MonitorChoice {
-    let at = match current {
-        MonitorChoice::Device(d) => devices.iter().position(|x| x.eq_ignore_ascii_case(d)),
-        _ => None,
-    };
-    match (current, at) {
-        (MonitorChoice::Device(_), Some(i)) if i + 1 < devices.len() => {
-            MonitorChoice::Device(devices[i + 1].clone())
-        }
-        (MonitorChoice::Device(_), _) => MonitorChoice::Primary,
-        _ => devices
-            .first()
-            .map_or(MonitorChoice::Primary, |d| MonitorChoice::Device(d.clone())),
+/// Where in that order the dock's display is, counting from 0. A display that cannot be found is the primary one,
+/// which is where the dock goes then.
+fn monitor_index(choice: &MonitorChoice, all: &[monitors::Monitor]) -> usize {
+    let list = ordered(all);
+    monitors::resolve(all, choice)
+        .and_then(|m| list.iter().position(|x| x.device == m.device))
+        .unwrap_or(0)
+}
+
+/// What the button says: `Monitor 1` for the primary display, `Monitor 2` for the next, and so on.
+fn monitor_name(choice: &MonitorChoice, all: &[monitors::Monitor]) -> String {
+    format!("Monitor {}", monitor_index(choice, all) + 1)
+}
+
+/// The display after the current one, round again after the last. The primary display is kept as `Primary`; the
+/// others by the screen's own id, which Windows does not change from one start to the next.
+fn next_monitor(current: &MonitorChoice, all: &[monitors::Monitor]) -> MonitorChoice {
+    let list = ordered(all);
+    if list.is_empty() {
+        return MonitorChoice::Primary;
+    }
+    let next = (monitor_index(current, all) + 1) % list.len();
+    if next == 0 {
+        MonitorChoice::Primary
+    } else {
+        MonitorChoice::Device(list[next].key().to_string())
     }
 }
 
@@ -550,7 +561,7 @@ fn repaint(hwnd: HWND) {
             g.display,
             g.display_btn,
             "Display",
-            &monitor_name(&b.prefs.monitor),
+            &monitor_name(&b.prefs.monitor, &monitors::list()),
             false,
         );
         let keys_text = if b.recording {
@@ -680,9 +691,7 @@ unsafe extern "system" fn proc(
                             return Some(false);
                         }
                         if inside(b.geo.display_btn, x, y) {
-                            let devices: Vec<String> =
-                                monitors::list().into_iter().map(|m| m.device).collect();
-                            b.prefs.monitor = next_monitor(&b.prefs.monitor, &devices);
+                            b.prefs.monitor = next_monitor(&b.prefs.monitor, &monitors::list());
                             return Some(true);
                         }
                         if inside(b.geo.keys_btn, x, y) {
@@ -807,23 +816,46 @@ mod tests {
         assert!(Geo::new(2.0).w > g.w);
     }
 
+    fn screen(device: &str, id: &str, primary: bool, x: i32) -> monitors::Monitor {
+        monitors::Monitor {
+            device: device.to_string(),
+            id: id.to_string(),
+            name: "A very long name that would not fit the button".to_string(),
+            primary,
+            work: monitors::WorkArea {
+                x,
+                y: 0,
+                w: 1920,
+                h: 1040,
+            },
+            scale: 1.0,
+        }
+    }
+
     #[test]
     fn the_display_button_goes_round_the_displays() {
-        let devices = vec![r"\\.\DISPLAY1".to_string(), r"\\.\DISPLAY2".to_string()];
-        let one = next_monitor(&MonitorChoice::Primary, &devices);
-        assert_eq!(one, MonitorChoice::Device(devices[0].clone()));
-        let two = next_monitor(&one, &devices);
-        assert_eq!(two, MonitorChoice::Device(devices[1].clone()));
-        assert_eq!(next_monitor(&two, &devices), MonitorChoice::Primary);
-        assert_eq!(
-            next_monitor(&MonitorChoice::Device("gone".into()), &devices),
-            MonitorChoice::Primary
-        );
+        // Windows lists them in any order; the button goes primary first, then left to right
+        let all = vec![
+            screen(r"\\.\DISPLAY2", "DELD124", false, 1920),
+            screen(r"\\.\DISPLAY1", "VTKFFFF", true, 0),
+        ];
+        assert_eq!(monitor_name(&MonitorChoice::Primary, &all), "Monitor 1");
+        // one press moves the dock: the primary display is not offered twice
+        let two = next_monitor(&MonitorChoice::Primary, &all);
+        assert_eq!(two, MonitorChoice::Device("DELD124".into()));
+        assert_eq!(monitor_name(&two, &all), "Monitor 2");
+        assert_eq!(next_monitor(&two, &all), MonitorChoice::Primary);
+        // an old setting that names the primary by its device is still Monitor 1
+        let old = MonitorChoice::Device(r"\\.\DISPLAY1".into());
+        assert_eq!(monitor_name(&old, &all), "Monitor 1");
+        assert_eq!(next_monitor(&old, &all), two);
+        // a display that has gone is where the dock falls back to: the primary one
+        let gone = MonitorChoice::Device("gone".into());
+        assert_eq!(monitor_name(&gone, &all), "Monitor 1");
         assert_eq!(
             next_monitor(&MonitorChoice::Primary, &[]),
             MonitorChoice::Primary
         );
-        assert_eq!(monitor_name(&two), "DISPLAY2");
     }
 
     #[test]

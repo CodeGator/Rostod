@@ -729,6 +729,13 @@ fn redraw(hwnd: HWND) {
         }
         Some((place, entries, slots, prefs))
     }) else {
+        // Until the dock has been shown once, say why it is not there; the 30-second refresh tries again.
+        if STATE.with(|s| s.borrow().as_ref().is_some_and(|st| !st.shown)) {
+            crate::log::note(
+                "showing the dock",
+                &"no display could be found for it yet, or its list could not be read",
+            );
+        }
         return;
     };
 
@@ -845,6 +852,7 @@ fn redraw(hwnd: HWND) {
         if let Some(state) = s.borrow_mut().as_mut() {
             if !state.shown {
                 state.shown = true;
+                crate::log::note("showing the dock", &"shown for the first time");
                 // SAFETY: `hwnd` is the dock's own window, and this runs on its thread.
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -937,6 +945,9 @@ fn paint(hwnd: HWND) {
     });
     if let Some((image, at)) = frame {
         present(hwnd, &image, at);
+    } else {
+        // A layered window that was never given a picture is shown but cannot be seen.
+        crate::log::note("painting the dock", &"no picture could be made for it");
     }
 }
 
