@@ -17,7 +17,7 @@ mention of the assistant in the message.
 ## "Release to GitHub"
 
 When the user says **"release to GitHub"**, do all of this, in order. No review
-step: publish as soon as the build is good.
+step: publish as soon as the build is good and signed.
 
 1. **Commit** any uncommitted work (everything, not a selection), with a message
    in the repo's style.
@@ -30,15 +30,20 @@ step: publish as soon as the build is good.
    updates) a *draft* release tagged `v<version>` for `rostod-app`'s version.
 5. **Wait** for that run to finish: `gh run list --workflow release.yml --limit 1`,
    then `gh run watch <id>`. Do not publish a run that failed.
-6. **Publish** the draft, without editing or reviewing it:
+6. **Have the user sign it.** Installed copies update only from a release whose
+   checksums are signed with the maintainer's key, and the passphrase is the
+   user's to type. Stop and ask them to run `./tools/sign-release.ps1` (it signs
+   the draft's `SHA256SUMS.txt` and uploads `SHA256SUMS.txt.minisig`). Wait until
+   `gh release view v<version> --json assets` lists `SHA256SUMS.txt.minisig`.
+7. **Publish** the draft, without editing or reviewing it:
    `gh release edit v<version> --draft=false`.
-7. **Create the next version branch** from `main` — the next minor, e.g. `0.2.0`
+8. **Create the next version branch** from `main` — the next minor, e.g. `0.2.0`
    after `0.1.0` — **switch to it**, and push it.
-8. **Bump the app version** to that number: `version` in `[workspace.package]` in
+9. **Bump the app version** to that number: `version` in `[workspace.package]` in
    the root `Cargo.toml`; all three crates inherit it. Refresh `Cargo.lock` so the
    bump lands there too (`cargo metadata --format-version 1 > /dev/null`), then
    commit and push the bump.
-9. **Delete the previous version branch**, locally and on `origin`, once its work
+10. **Delete the previous version branch**, locally and on `origin`, once its work
    is in `main`.
 
 Release notes to know:
@@ -49,7 +54,11 @@ Release notes to know:
   versions are numbers only.
 - The draft job refuses to touch a tag that is already published, or a tag that
   exists on another commit. Raising the version is the only way forward.
-- Releases are Windows x64 only and are not code-signed.
+- Releases are Windows x64 only. The MSI is not Authenticode-signed; the
+  checksum file is signed with minisign (`tools/sign-release.ps1`). The public key is
+  `crates/rostod-windows/src/updates/update-key.pub`; the private key is
+  `%USERPROFILE%\.minisign\rostod.key`, never in the repository or CI. The first time,
+  `./tools/sign-release.ps1 -Init` makes the pair; commit the public key.
 
 ## Checks
 

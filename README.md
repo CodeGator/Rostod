@@ -127,7 +127,14 @@ pages and apps.
 Pushing to the `release` branch runs `.github/workflows/release.yml`, which checks the dependencies, runs
 the tests and builds the MSI and a portable ZIP, then creates or updates a draft GitHub release tagged `v<version>`. The
 version is the one `rostod-app` carries (`version` in `[workspace.package]` in the root
-`Cargo.toml`). Releases are Windows x64 only and are not code-signed.
+`Cargo.toml`). Releases are Windows x64 only. The MSI is not
+Authenticode-signed, but its checksum file is signed with a [minisign](https://jedisct1.github.io/minisign/) key, and an
+installed Rostod updates only from a release signed with the key built into it (`updates/update-key.pub`).
+
+To sign a drafted release, run `./tools/sign-release.ps1`; the first time, `./tools/sign-release.ps1 -Init` makes the
+key (commit the public key it writes). The private key, `%USERPROFILE%\.minisign\rostod.key`, and its passphrase must be
+backed up: a lost key cannot be replaced for copies already installed, which would then have to be reinstalled by hand.
+Copies older than the first signed release do not check signatures.
 
 ### Checks
 

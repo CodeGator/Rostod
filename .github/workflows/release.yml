@@ -1,4 +1,4 @@
-# Checks Rostod, then builds its installer and portable zip (Windows x64, not code-signed). On the
+# Checks Rostod, then builds its installer and portable zip (Windows x64, not Authenticode-signed; the checksums are signed with minisign by tools/sign-release.ps1). On the
 # release branch it also drafts the GitHub release; publishing it is done by hand.
 name: Release
 
@@ -48,6 +48,16 @@ jobs:
           $version = ($metadata.packages | Where-Object { $_.name -eq 'rostod-app' }).version
           if (-not $version) { throw "cargo metadata gave no version for rostod-app." }
           "version=$version" >> $env:GITHUB_OUTPUT
+
+      # The checksums of a release are signed by hand with the maintainer's key, which installed copies check. A
+      # build with only the placeholder in its place could never be updated from.
+      - name: Check that the update key is made
+        if: github.ref == 'refs/heads/release'
+        run: |
+          if grep -q REPLACE_ME crates/rostod-windows/src/updates/update-key.pub; then
+            echo "::error::No update key: run tools/sign-release.ps1 -Init and commit crates/rostod-windows/src/updates/update-key.pub."
+            exit 1
+          fi
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -151,6 +161,8 @@ jobs:
           else
             notes=$(gh api "repos/$GH_REPO/releases/generate-notes" \
               -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" --jq .body)
+            # The signature belongs to the checksum file being replaced, so it goes: it is made again by hand.
+            gh release delete-asset "$tag" SHA256SUMS.txt.minisig --yes 2> /dev/null || true
             gh release upload "$tag" "${files[@]}" --clobber
             gh release edit "$tag" --target "$GITHUB_SHA" --title "$title" \
               --prerelease="$prerelease" --notes "$notes"

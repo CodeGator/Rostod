@@ -8,6 +8,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
+use minisign_verify::{PublicKey, Signature};
 use sha2::{Digest, Sha256};
 
 use super::{http, Problem};
@@ -21,6 +22,12 @@ const FILE_SERVERS: [&str; 2] = [
 ];
 /// The release file that lists the others' SHA-256.
 const CHECKSUMS: &str = "SHA256SUMS.txt";
+/// The release file with the maintainer's signature of [`CHECKSUMS`], made by `tools/sign-release.ps1`.
+const SIGNATURE: &str = "SHA256SUMS.txt.minisig";
+/// The key that signs releases (minisign's `.pub` file). Rostod trusts a checksum file only if this key signed it.
+const UPDATE_KEY: &str = include_str!("update-key.pub");
+/// The longest signature file that is read (bytes).
+const MOST_SIGNATURE: u64 = 4 << 10;
 /// The longest checksum file that is read (bytes).
 const MOST_CHECKSUMS: u64 = 64 << 10;
 /// The largest installer that is taken (bytes).
@@ -59,6 +66,7 @@ impl Download {
         let from = From {
             releases: releases.to_string(),
             strict,
+            key: strict.then_some(UPDATE_KEY),
         };
         let version = version.to_string();
         let progress = Progress {
@@ -103,6 +111,8 @@ struct From {
     releases: String,
     /// HTTPS and the allowed servers only. Tests ask a stand-in on this computer without it.
     strict: bool,
+    /// The key the checksum file must be signed with. `None` only for the tests' stand-in server, which has no key.
+    key: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -168,6 +178,25 @@ fn checksum_for(sums: &str, name: &str) -> Option<String> {
     })
 }
 
+/// Check that `signature` is `key`'s signature of exactly `sums`. Only a checksum file that passes is believed.
+fn verify_sums(sums: &str, signature: &str, key: &str) -> Result<(), Problem> {
+    let key = PublicKey::decode(key).map_err(|e| {
+        Problem::with(
+            "This copy of Rostod has no valid key to check updates with, so none was installed.",
+            e,
+        )
+    })?;
+    let signature = Signature::decode(signature)
+        .map_err(|e| Problem::with("The release's signature could not be read.", e))?;
+    // Not `allow_legacy`: only the signatures `minisign` makes today.
+    key.verify(sums.as_bytes(), &signature, false).map_err(|e| {
+        Problem::with(
+            "The release's checksum file is not signed by Rostod's key, so the update was refused.",
+            e,
+        )
+    })
+}
+
 /// The SHA-256 of what `from` reads, in lower-case hexadecimal.
 pub(super) fn sha256_of(mut from: impl Read) -> std::io::Result<String> {
     let mut hash = Sha256::new();
@@ -225,6 +254,13 @@ fn fetch(from: &From, version: &str, progress: &Progress) -> Result<Ready, Probl
     let tag = format!("{}v{version}/", from.releases);
     let sums = http::read_text(open(from, format!("{tag}{CHECKSUMS}"))?, MOST_CHECKSUMS)
         .map_err(|e| Problem::with("The release's checksum file could not be read.", e))?;
+    // Before anything in it is believed.
+    if let Some(key) = from.key {
+        let signature =
+            http::read_text(open(from, format!("{tag}{SIGNATURE}"))?, MOST_SIGNATURE)
+                .map_err(|e| Problem::with("The release's signature could not be read.", e))?;
+        verify_sums(&sums, &signature, key)?;
+    }
     let expected = checksum_for(&sums, &name).ok_or_else(|| {
         Problem::with(
             "The release's checksum file does not list the installer.",
@@ -306,11 +342,13 @@ mod tests {
         let from = From {
             releases: format!("{}/", stand_in_files(files)),
             strict: false,
+            key: None,
         };
         fetch(&from, "9.1.0", progress)
     }
 
     const SUMS_PATH: &str = "/v9.1.0/SHA256SUMS.txt";
+    const SIG_PATH: &str = "/v9.1.0/SHA256SUMS.txt.minisig";
     const MSI_PATH: &str = "/v9.1.0/Rostod-9.1.0-x64.msi";
 
     #[test]
@@ -378,6 +416,64 @@ mod tests {
         assert!(missing.text.contains("missing"), "{missing:?}");
     }
 
+    /// The test vector of the `minisign-verify` crate: a key, and its signature of the bytes `test`.
+    const TEST_KEY: &str = "untrusted comment: minisign public key E7620F1842B4E81F\n\
+RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const TEST_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\n\
+RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\n\
+trusted comment: timestamp:1556193335\tfile:test\n\
+y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+
+    #[test]
+    fn only_the_keys_own_signature_of_the_exact_checksums_is_believed() {
+        assert!(verify_sums("test", TEST_SIGNATURE, TEST_KEY).is_ok());
+        // Changed text, a changed signature, a signature that is not one, and a key that is not one.
+        let flipped = TEST_SIGNATURE.replace("y/rUw2y8", "y/rUw2y9");
+        for (sums, signature, key, why) in [
+            (
+                "Test",
+                TEST_SIGNATURE,
+                TEST_KEY,
+                "not signed by Rostod's key",
+            ),
+            (
+                "test",
+                flipped.as_str(),
+                TEST_KEY,
+                "not signed by Rostod's key",
+            ),
+            ("test", "nonsense", TEST_KEY, "could not be read"),
+            ("test", TEST_SIGNATURE, "REPLACE_ME", "no valid key"),
+        ] {
+            let problem = verify_sums(sums, signature, key).unwrap_err();
+            assert!(problem.text.contains(why), "{why}: {problem:?}");
+        }
+        // The placeholder that ships until a key is made is not a key.
+        let shipped = verify_sums("test", TEST_SIGNATURE, UPDATE_KEY);
+        assert!(shipped.is_ok() || shipped.unwrap_err().text.contains("no valid key"));
+    }
+
+    #[test]
+    fn checksums_without_a_good_signature_stop_the_update_before_the_installer() {
+        let sums = format!("{}  Rostod-9.1.0-x64.msi\n", sum()).into_bytes();
+        for (status, signature, why) in [
+            ("404 Not Found", Vec::new(), "missing"),
+            ("200 OK", TEST_SIGNATURE.as_bytes().to_vec(), "not signed"),
+        ] {
+            let files = vec![
+                (SUMS_PATH, "200 OK", sums.clone()),
+                (SIG_PATH, status, signature),
+            ];
+            let from = From {
+                releases: format!("{}/", stand_in_files(files)),
+                strict: false,
+                key: Some(TEST_KEY),
+            };
+            let problem = fetch(&from, "9.1.0", &Progress::default()).unwrap_err();
+            assert!(problem.text.contains(why), "{why}: {problem:?}");
+        }
+    }
+
     #[test]
     fn a_redirect_is_followed() {
         let moved = stand_in_files(vec![("/real", "200 OK", INSTALLER.to_vec())]);
@@ -389,6 +485,7 @@ mod tests {
         let from = From {
             releases: String::new(),
             strict: false,
+            key: None,
         };
         let reply = open(&from, format!("{first}/asked")).unwrap();
         assert_eq!(http::read_text(reply, 1000).unwrap().as_bytes(), INSTALLER);
@@ -402,6 +499,8 @@ mod tests {
         let from = From {
             releases: RELEASES.to_string(),
             strict: true,
+            // Releases from before updates were signed have no signature to check.
+            key: None,
         };
         let ready = fetch(&from, "0.11.0", &Progress::default()).expect("the release downloads");
         assert!(std::fs::metadata(&ready.installer).unwrap().len() > 100_000);
@@ -435,6 +534,7 @@ mod tests {
         let from = From {
             releases: String::new(),
             strict: true,
+            key: None,
         };
         let problem = open(&from, "https://example.com/a".into()).err().unwrap();
         assert!(problem.text.contains("led away"), "{problem:?}");
