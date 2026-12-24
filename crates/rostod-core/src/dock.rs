@@ -328,7 +328,9 @@ pub fn parse(text: &str) -> Dock {
                     apps: Vec::new(),
                 });
             }
-            let last = pages.last_mut().expect("a page was just made");
+            let Some(last) = pages.last_mut() else {
+                continue;
+            };
             if !last.apps.iter().any(|k| k == key) {
                 last.apps.push(key.to_string());
             }

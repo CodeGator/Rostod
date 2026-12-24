@@ -29,6 +29,9 @@ minisign-verify = "0.3"
 # Every `unsafe` block says why it is sound; CI's `-D warnings` makes a missing comment an error.
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+# A panic ends the program (release builds abort), so none is written where an error can be handled. Tests may.
+unwrap_used = "warn"
+expect_used = "warn"
 
 [profile.release]
 lto = true

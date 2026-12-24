@@ -49,7 +49,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct Job {
     pub version: String,
     pub installer: PathBuf,
-    pub sha256: String,
+    pub sha256: download::Sha256Sum,
     /// The program to start again.
     pub app: PathBuf,
     /// The running Rostod, which has to close first.
@@ -162,20 +162,53 @@ fn process_ids(listed: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Why Windows could not say what is running.
+#[derive(Debug)]
+pub enum ListError {
+    /// `tasklist` could not be started.
+    Start(std::io::Error),
+    /// It did not answer in time.
+    TooSlow,
+    /// It answered with an error, which is what it said.
+    Failed(String),
+}
+
+impl std::fmt::Display for ListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ListError::Start(why) => write!(f, "{why}"),
+            ListError::TooSlow => write!(f, "Windows took too long to answer"),
+            ListError::Failed(said) => write!(f, "{said}"),
+        }
+    }
+}
+
+impl std::error::Error for ListError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ListError::Start(why) => Some(why),
+            _ => None,
+        }
+    }
+}
+
 /// The processes `tasklist` finds with `filter`.
-fn listed(filter: &str) -> Result<Vec<u32>, String> {
+fn listed(filter: &str) -> Result<Vec<u32>, ListError> {
     use std::io::Read;
     use std::process::Stdio;
     let mut child =
-        std::process::Command::new(system_program("tasklist.exe").map_err(|e| e.to_string())?)
+        std::process::Command::new(system_program("tasklist.exe").map_err(ListError::Start)?)
             .args(["/FO", "CSV", "/NH", "/FI", filter])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| e.to_string())?;
-    let mut stdout = child.stdout.take().ok_or("Windows gave no answer")?;
+            .map_err(ListError::Start)?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ListError::Failed("Windows gave no answer".into()))?;
     // Read as it comes, so a full pipe cannot hold `tasklist` up.
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -194,9 +227,9 @@ fn listed(filter: &str) -> Result<Vec<u32>, String> {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = reader.join();
-                return Err("Windows took too long to answer".into());
+                return Err(ListError::TooSlow);
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(ListError::Start(e)),
         }
     };
     let bytes = reader.join().unwrap_or_default();
@@ -204,7 +237,7 @@ fn listed(filter: &str) -> Result<Vec<u32>, String> {
     if status.success() {
         Ok(process_ids(&text))
     } else {
-        Err(text.trim().to_string())
+        Err(ListError::Failed(text.trim().to_string()))
     }
 }
 
@@ -213,7 +246,7 @@ fn listed(filter: &str) -> Result<Vec<u32>, String> {
 /// # Errors
 ///
 /// If Windows cannot be asked.
-pub fn others_running() -> Result<bool, String> {
+pub fn others_running() -> Result<bool, ListError> {
     let ours = std::process::id();
     let running = listed(&format!("IMAGENAME eq {PROGRAM}"))?;
     Ok(running.iter().any(|&id| id != ours))
@@ -245,7 +278,7 @@ pub fn prepare(ready: &Ready) -> std::io::Result<(PathBuf, PathBuf)> {
         &Job {
             version: ready.version.clone(),
             installer: ready.installer.clone(),
-            sha256: ready.sha256.clone(),
+            sha256: ready.sha256,
             app,
             pid: std::process::id(),
             started: start_of(std::process::id()).unwrap_or(0),
@@ -305,7 +338,7 @@ fn hold(path: &Path) -> std::io::Result<File> {
 fn install(
     job: &Job,
     log: &Path,
-    others: impl FnOnce() -> Result<bool, String>,
+    others: impl FnOnce() -> Result<bool, ListError>,
     run: impl FnOnce(&Path, &Path) -> std::io::Result<Option<i32>>,
 ) -> Outcome {
     let failed = Outcome::Failed;
@@ -690,7 +723,7 @@ mod tests {
     fn job_of(dir: &Path) -> Job {
         Job {
             version: "9.0.0".into(),
-            sha256: String::new(),
+            sha256: download::Sha256Sum::default(),
             installer: dir.join("Rostod-9.0.0-x64.msi"),
             app: dir.join(PROGRAM),
             pid: 1,

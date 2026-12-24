@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::SIZE;
@@ -31,6 +32,42 @@ const CACHE_MAGIC: &[u8; 4] = b"RST1";
 /// A ceiling for the icon cache, about 24 MB of 64 px RGBA. The sweep keeps
 /// the newest files.
 const MAX_CACHE_FILES: usize = 1_500;
+
+/// Why an app's icon could not be had from the shell. [`Display`](std::fmt::Display) says which step failed.
+#[derive(Debug)]
+pub enum IconError {
+    /// The shell has no item for the app.
+    Item(windows::core::Error),
+    /// The item gave no image.
+    Image(windows::core::Error),
+    /// The image's size could not be read.
+    Unreadable,
+    /// The image is a size no icon is (width, height).
+    BadSize(i32, i32),
+    /// None of the image's rows could be read.
+    NoRows,
+}
+
+impl std::fmt::Display for IconError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IconError::Item(why) => write!(f, "item: {why}"),
+            IconError::Image(why) => write!(f, "image: {why}"),
+            IconError::Unreadable => write!(f, "GetObjectW failed"),
+            IconError::BadSize(w, h) => write!(f, "bad bitmap size {w}x{h}"),
+            IconError::NoRows => write!(f, "GetDIBits returned 0 rows"),
+        }
+    }
+}
+
+impl std::error::Error for IconError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            IconError::Item(why) | IconError::Image(why) => Some(why),
+            _ => None,
+        }
+    }
+}
 
 /// An icon as read from the shell or the cache: premultiplied RGBA, row by row.
 struct Image {
@@ -69,7 +106,7 @@ impl Image {
 
 /// Diagnostic: run one app through the real cache-first path.
 /// Returns `(width, height, came_from_cache)`.
-pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), String> {
+pub fn warm(entry: &AppEntry) -> Result<(usize, usize, bool), IconError> {
     // SAFETY: no pointers; starting COM again on a thread that already has it is harmless, and the result is ignored.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -111,7 +148,7 @@ pub fn pixels(entry: &AppEntry) -> Option<Pixels> {
 }
 
 /// Cache first, shell second.
-fn obtain(entry: &AppEntry) -> Result<Image, String> {
+fn obtain(entry: &AppEntry) -> Result<Image, IconError> {
     let stamp = icon_stamp(entry);
     let path = cache_file(&entry.key);
 
@@ -165,7 +202,8 @@ fn shortcut_target(path: &Path) -> Option<PathBuf> {
             .collect();
         file.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
 
-        let mut buffer = [0u16; 260];
+        // Room for a path past the old 260-character limit, which a long one would be cut to.
+        let mut buffer = [0u16; 4096];
         link.GetPath(&mut buffer, std::ptr::null_mut(), 0).ok()?;
         let length = buffer.iter().position(|&unit| unit == 0)?;
         if length == 0 {
@@ -311,34 +349,36 @@ fn write_cached(path: &Path, stamp: u64, image: &Image) {
     }
 
     // Write through a temporary file so a killed process can't leave a
-    // half-written icon behind.
-    let temp = path.with_extension("tmp");
-    if std::fs::write(&temp, out).is_ok() {
-        let _ = std::fs::rename(&temp, path);
+    // half-written icon behind. It is named for this write alone: two threads
+    // asking for the same app's icon at once must not share one.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let temp = path.with_extension(format!("{}.tmp", WRITES.fetch_add(1, Ordering::Relaxed)));
+    if std::fs::write(&temp, out).is_ok() && std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
     }
 }
 
-fn extract(parsing_name: &str) -> Result<Image, String> {
+fn extract(parsing_name: &str) -> Result<Image, IconError> {
     // SAFETY: `HSTRING` is NUL-terminated and outlives the call. The bitmap the factory returns is ours alone, read once
     // by `bitmap_to_image` and deleted right after.
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(parsing_name), None)
-                .map_err(|e| format!("item: {e}"))?;
+                .map_err(IconError::Item)?;
         let size = SIZE {
             cx: ICON_PX as i32,
             cy: ICON_PX as i32,
         };
         let bitmap = factory
             .GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
-            .map_err(|e| format!("image: {e}"))?;
+            .map_err(IconError::Image)?;
         let image = bitmap_to_image(bitmap);
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         image
     }
 }
 
-unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<Image, String> {
+unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<Image, IconError> {
     let mut header = BITMAP::default();
     if GetObjectW(
         HGDIOBJ(bitmap.0),
@@ -346,13 +386,13 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<Image, String> {
         Some(&mut header as *mut _ as *mut _),
     ) == 0
     {
-        return Err("GetObjectW failed".to_string());
+        return Err(IconError::Unreadable);
     }
 
     let width = header.bmWidth;
     let height = header.bmHeight;
     if width <= 0 || height <= 0 || width > 1024 || height > 1024 {
-        return Err(format!("bad bitmap size {width}x{height}"));
+        return Err(IconError::BadSize(width, height));
     }
 
     let mut info = BITMAPINFO {
@@ -381,7 +421,7 @@ unsafe fn bitmap_to_image(bitmap: HBITMAP) -> Result<Image, String> {
     );
     ReleaseDC(None, dc);
     if rows == 0 {
-        return Err("GetDIBits returned 0 rows".to_string());
+        return Err(IconError::NoRows);
     }
 
     // The DIB is BGRA; the cache keeps RGBA.

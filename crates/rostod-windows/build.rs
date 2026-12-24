@@ -4,6 +4,9 @@
 //! license files), so it keeps itself up to date. Stored as plain Rust in
 //! OUT_DIR/components.rs, so the build needs no dependencies of its own.
 
+// A build script that cannot go on should stop the build, so it may panic.
+#![allow(clippy::expect_used)]
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

@@ -38,6 +38,50 @@ const PATIENCE: Duration = Duration::from_secs(15 * 60);
 /// What the folders made for updates are called, in the temporary files.
 pub(super) const FOLDER: &str = "rostod-update-";
 
+/// A SHA-256, which is written as 64 hexadecimal digits (in lower case when Rostod writes one).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Sha256Sum([u8; 32]);
+
+impl Sha256Sum {
+    /// The sum written in `digits`, in either case. `None` unless it is exactly 64 hexadecimal digits.
+    fn parse(digits: &str) -> Option<Sha256Sum> {
+        let digits = digits.as_bytes();
+        if digits.len() != 64 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        for (byte, pair) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
+            let pair = std::str::from_utf8(pair).ok()?;
+            // `from_str_radix` also takes a sign, which is not a digit.
+            if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            *byte = u8::from_str_radix(pair, 16).ok()?;
+        }
+        Some(Sha256Sum(bytes))
+    }
+}
+
+impl std::fmt::Display for Sha256Sum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
+    }
+}
+
+/// Written as its digits, which is how a job file keeps it.
+impl serde::Serialize for Sha256Sum {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Sha256Sum {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let digits = String::deserialize(deserializer)?;
+        Sha256Sum::parse(&digits).ok_or_else(|| serde::de::Error::custom("not a SHA-256"))
+    }
+}
+
 /// An installer that has arrived and matches its checksum.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
@@ -45,8 +89,7 @@ pub struct Ready {
     /// A folder made for this update, which holds the installer.
     pub folder: PathBuf,
     pub installer: PathBuf,
-    /// Lower-case hexadecimal.
-    pub sha256: String,
+    pub sha256: Sha256Sum,
 }
 
 /// A download under way, away from the screen.
@@ -170,12 +213,11 @@ fn open(from: &From, url: String) -> Result<http::Reply, Problem> {
 }
 
 /// The checksum `sums` gives for the file called `name`, in the format of `sha256sum`.
-fn checksum_for(sums: &str, name: &str) -> Option<String> {
+fn checksum_for(sums: &str, name: &str) -> Option<Sha256Sum> {
     sums.lines().find_map(|line| {
         let (sum, file) = line.trim_end().split_once(' ')?;
         let file = file.strip_prefix([' ', '*']).unwrap_or(file);
-        let hex = sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit());
-        (file == name && hex).then(|| sum.to_ascii_lowercase())
+        (file == name).then(|| Sha256Sum::parse(sum))?
     })
 }
 
@@ -198,8 +240,8 @@ fn verify_sums(sums: &str, signature: &str, key: &str) -> Result<(), Problem> {
     })
 }
 
-/// The SHA-256 of what `from` reads, in lower-case hexadecimal.
-pub(super) fn sha256_of(mut from: impl Read) -> std::io::Result<String> {
+/// The SHA-256 of what `from` reads.
+pub(super) fn sha256_of(mut from: impl Read) -> std::io::Result<Sha256Sum> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 64 << 10];
     loop {
@@ -208,11 +250,7 @@ pub(super) fn sha256_of(mut from: impl Read) -> std::io::Result<String> {
             n => hash.update(&buffer[..n]),
         }
     }
-    Ok(hex(&hash.finalize()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(Sha256Sum(hash.finalize().into()))
 }
 
 /// A new, empty folder in the temporary files.
@@ -221,7 +259,10 @@ fn new_folder() -> std::io::Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let folder = std::env::temp_dir().join(format!("{FOLDER}{}-{now}", std::process::id()));
+    // The clock ticks coarsely, so two folders made at once need more than the time to tell them apart.
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("{FOLDER}{}-{now}-{made}", std::process::id()));
     // Not `create_dir_all`: one that is there already is not ours.
     std::fs::create_dir(&folder)?;
     Ok(folder)
@@ -299,7 +340,7 @@ fn fetch(from: &From, version: &str, progress: &Progress) -> Result<Ready, Probl
 }
 
 /// Write what `from` reads to `path`, giving its SHA-256.
-fn save(mut from: impl Read, path: &Path, progress: &Progress) -> Result<String, Problem> {
+fn save(mut from: impl Read, path: &Path, progress: &Progress) -> Result<Sha256Sum, Problem> {
     let unwritten = |e| Problem::with("The download could not be saved.", e);
     let broken = |e| Problem::with("The download stopped before it was complete.", e);
     let mut file = std::fs::File::create_new(path).map_err(unwritten)?;
@@ -325,7 +366,7 @@ fn save(mut from: impl Read, path: &Path, progress: &Progress) -> Result<String,
         progress.done.store(done, Ordering::Relaxed);
     }
     file.sync_all().map_err(unwritten)?;
-    Ok(hex(&hash.finalize()))
+    Ok(Sha256Sum(hash.finalize().into()))
 }
 
 #[cfg(test)]
@@ -335,7 +376,7 @@ mod tests {
 
     const INSTALLER: &[u8] = b"not really an installer";
 
-    fn sum() -> String {
+    fn sum() -> Sha256Sum {
         sha256_of(INSTALLER).unwrap()
     }
 
@@ -356,13 +397,13 @@ mod tests {
     fn the_installer_is_fetched_and_matched_with_its_checksum() {
         // The standard test vector.
         assert_eq!(
-            sha256_of(&b"abc"[..]).unwrap(),
+            sha256_of(&b"abc"[..]).unwrap().to_string(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         let sums = format!(
             "{}  Rostod-9.1.0-x64-portable.zip\n{}  Rostod-9.1.0-x64.msi\n",
             "0".repeat(64),
-            sum().to_ascii_uppercase()
+            sum().to_string().to_ascii_uppercase()
         );
         let progress = Progress::default();
         let ready = fetched(
@@ -473,6 +514,33 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             let problem = fetch(&from, "9.1.0", &Progress::default()).unwrap_err();
             assert!(problem.text.contains(why), "{why}: {problem:?}");
         }
+    }
+
+    #[test]
+    fn a_checksum_is_exactly_sixty_four_hexadecimal_digits() {
+        let digits = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let sum = Sha256Sum::parse(digits).unwrap();
+        assert_eq!(sum.to_string(), digits);
+        // Either case is the same sum, and it is written in lower case.
+        assert_eq!(Sha256Sum::parse(&digits.to_uppercase()), Some(sum));
+        for bad in [
+            "",
+            &digits[1..],
+            &format!("{digits}0"),
+            &digits.replace('b', "g"),
+            &format!("+{}", &digits[1..]),
+        ] {
+            assert_eq!(Sha256Sum::parse(bad), None, "{bad}");
+        }
+        // As a job file keeps it.
+        let kept = serde_json::to_string(&sum).unwrap();
+        assert_eq!(kept, format!("\"{digits}\""));
+        assert_eq!(serde_json::from_str::<Sha256Sum>(&kept).unwrap(), sum);
+        assert!(serde_json::from_str::<Sha256Sum>("\"abc\"").is_err());
+        // The line of a checksum file for a name.
+        let listed = format!("{digits} *Rostod-1.0.0-x64.msi\n");
+        assert_eq!(checksum_for(&listed, "Rostod-1.0.0-x64.msi"), Some(sum));
+        assert_eq!(checksum_for(&listed, "other.msi"), None);
     }
 
     #[test]

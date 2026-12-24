@@ -332,7 +332,7 @@ pub(crate) fn glass_panel(w: i32, h: i32, origin: (i32, i32), scale: f32) -> Bgr
     let wall = wallpaper::desktop_region((x, y, x + w, y + h));
     let rect = (0.0, 0.0, w as f32, h as f32);
     let radius = RADIUS * scale;
-    let mut base = Bgra::new(w as u32, h as u32).expect("a panel is held to a size above");
+    let mut base = Bgra::blank(w as u32, h as u32);
     let glass_layer = wall
         .as_ref()
         .and_then(|w| glass::liquid_glass(w, rect, radius, BAND * scale, (0.0, 0.0), (0.0, 0.0)));

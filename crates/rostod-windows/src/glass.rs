@@ -17,11 +17,17 @@ impl Bgra {
         if w == 0 || h == 0 {
             return None;
         }
-        Some(Bgra {
+        Some(Bgra::blank(w, h))
+    }
+
+    /// A transparent bitmap of `w` x `h`, made at least one pixel each way.
+    pub fn blank(w: u32, h: u32) -> Bgra {
+        let (w, h) = (w.max(1), h.max(1));
+        Bgra {
             w,
             h,
             data: vec![0; w as usize * h as usize * 4],
-        })
+        }
     }
 
     /// The same pixels as RGBA, which is what a texture upload wants.

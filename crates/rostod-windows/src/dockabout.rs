@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Once;
 
 use windows::core::w;
@@ -610,7 +611,8 @@ struct Box_ {
     sel: usize,
     portrait: Option<Bgra>,
     scroll: [f32; 5],
-    laid: [Option<Laid>; 5],
+    /// Each pane's text, shared so that a paint can hold one while it draws, without copying every run.
+    laid: [Option<Rc<Laid>>; 5],
 }
 
 thread_local! {
@@ -673,7 +675,7 @@ impl Box_ {
     }
 
     /// The pane's text, made when first needed.
-    fn laid(&mut self, pane: Pane, rect: (f32, f32, f32, f32)) -> &Laid {
+    fn laid(&mut self, pane: Pane, rect: (f32, f32, f32, f32)) -> Rc<Laid> {
         let i = pane as usize;
         if self.laid[i].is_none() {
             let s = self.scale;
@@ -689,9 +691,10 @@ impl Box_ {
                     component_detail(inner, s, sel)
                 }
             };
-            self.laid[i] = Some(made);
+            self.laid[i] = Some(Rc::new(made));
         }
-        self.laid[i].as_ref().expect("just made")
+        // Made above, so this never makes one.
+        Rc::clone(self.laid[i].get_or_insert_with(Default::default))
     }
 
     fn max_scroll(&mut self, pane: Pane, rect: (f32, f32, f32, f32)) -> f32 {
@@ -949,7 +952,7 @@ fn repaint(hwnd: HWND) {
             };
             let top = if pane == Pane::App { 0.0 } else { 6.0 * s };
             let portrait = (pane == Pane::App).then(|| b.portrait.clone()).flatten();
-            let laid = b.laid(pane, rect).clone();
+            let laid = b.laid(pane, rect);
             for &(y, h, which) in &laid.bands {
                 if which == sel && y + h >= scroll && y <= scroll + rect.3 {
                     fill_rrect(

@@ -41,7 +41,7 @@ pub struct Setup {
     /// This copy was installed, so an installer can replace it.
     pub installed: bool,
     /// Whether another copy of Rostod is running.
-    pub others: fn() -> Result<bool, String>,
+    pub others: fn() -> Result<bool, install::ListError>,
     /// Start the helper with its job file.
     pub launch: fn(&Path, &Path) -> std::io::Result<()>,
 }
@@ -481,7 +481,7 @@ mod tests {
             .contains("Another copy"));
         let mut check = answered();
         let setup = Setup {
-            others: || Err("no".into()),
+            others: || Err(install::ListError::TooSlow),
             ..setup
         };
         check.update_now(&setup);

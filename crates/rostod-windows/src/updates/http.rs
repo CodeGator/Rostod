@@ -19,6 +19,60 @@ use windows::Win32::Networking::WinHttp::{
 /// How long connecting, sending and waiting for the next part of a reply may each take (milliseconds).
 const STEP_MS: i32 = 30_000;
 
+/// Why a request could not be made. [`Display`](std::fmt::Display) is a phrase fit to follow "because".
+#[derive(Debug)]
+pub enum Error {
+    /// The address is not one that can be asked.
+    Address,
+    /// Only secure addresses are asked, and this is not one.
+    NotSecure,
+    /// A step Windows was asked to take failed.
+    Windows {
+        doing: &'static str,
+        source: std::io::Error,
+    },
+    /// The reply came with no status.
+    NoStatus,
+}
+
+impl Error {
+    /// A step that failed, whose reason Windows keeps as the last error.
+    fn last(doing: &'static str) -> Error {
+        Error::Windows {
+            doing,
+            source: std::io::Error::last_os_error(),
+        }
+    }
+
+    /// A step that failed with `source`.
+    fn failed(doing: &'static str, source: windows::core::Error) -> Error {
+        Error::Windows {
+            doing,
+            source: source.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Address => write!(f, "the address is not one that can be asked"),
+            Error::NotSecure => write!(f, "only secure addresses are asked"),
+            Error::Windows { doing, source } => write!(f, "{doing}: {source}"),
+            Error::NoStatus => write!(f, "the reply had no status"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Windows { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
 /// An address taken apart.
 #[derive(Debug, PartialEq, Eq)]
 struct Url {
@@ -167,19 +221,18 @@ fn header_number(request: *mut c_void, which: u32) -> Option<u32> {
 ///
 /// # Errors
 ///
-/// Why the request could not be made, as text.
+/// Why the request could not be made.
 pub fn get(
     url: &str,
     accept: Option<&str>,
     secure_only: bool,
     patience: Duration,
-) -> Result<Reply, String> {
-    let address = parse(url).ok_or("the address is not one that can be asked")?;
+) -> Result<Reply, Error> {
+    let address = parse(url).ok_or(Error::Address)?;
     if secure_only && !address.secure {
-        return Err("only secure addresses are asked".into());
+        return Err(Error::NotSecure);
     }
     let mut reply = empty(Instant::now() + patience);
-    let failed = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
 
     // SAFETY: the agent name is a static NUL-terminated string, and the proxy arguments may be null for automatic.
     let session = unsafe {
@@ -192,18 +245,18 @@ pub fn get(
         )
     };
     if session.is_null() {
-        return Err(failed("WinHTTP could not start"));
+        return Err(Error::last("WinHTTP could not start"));
     }
     reply.handles[0] = session;
     // SAFETY: `session` is open.
     unsafe { WinHttpSetTimeouts(session, STEP_MS, STEP_MS, STEP_MS, STEP_MS) }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Error::failed("the timeouts could not be set", e))?;
 
     let host = HSTRING::from(address.host.as_str());
     // SAFETY: `session` is open and `host` is NUL-terminated and outlives the call.
     let connection = unsafe { WinHttpConnect(session, &host, address.port, 0) };
     if connection.is_null() {
-        return Err(failed("the server could not be reached"));
+        return Err(Error::last("the server could not be reached"));
     }
     reply.handles[1] = connection;
 
@@ -227,7 +280,7 @@ pub fn get(
         )
     };
     if request.is_null() {
-        return Err(failed("the request could not be made"));
+        return Err(Error::last("the request could not be made"));
     }
     reply.handles[2] = request;
 
@@ -240,20 +293,20 @@ pub fn get(
             Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes()),
         )
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| Error::failed("redirects could not be turned off", e))?;
 
     let headers: Option<Vec<u16>> =
         accept.map(|a| format!("Accept: {a}\r\n").encode_utf16().collect());
     // SAFETY: `request` is open, and the headers (if any) are a slice that outlives the call.
     unsafe { WinHttpSendRequest(request, headers.as_deref(), None, 0, 0, 0) }
-        .map_err(|e| format!("the request could not be sent: {e}"))?;
+        .map_err(|e| Error::failed("the request could not be sent", e))?;
     // SAFETY: `request` is open and its request has been sent.
     unsafe { WinHttpReceiveResponse(request, std::ptr::null_mut()) }
-        .map_err(|e| format!("no reply came: {e}"))?;
+        .map_err(|e| Error::failed("no reply came", e))?;
 
     reply.status = header_number(request, WINHTTP_QUERY_STATUS_CODE)
         .and_then(|s| u16::try_from(s).ok())
-        .ok_or("the reply had no status")?;
+        .ok_or(Error::NoStatus)?;
     reply.location = header_text(request, WINHTTP_QUERY_LOCATION);
     reply.length = header_number(request, WINHTTP_QUERY_CONTENT_LENGTH).map(u64::from);
     Ok(reply)
@@ -306,7 +359,7 @@ mod tests {
     #[test]
     fn a_plain_address_is_refused_when_only_secure_ones_are_wanted() {
         let why = get("http://127.0.0.1:1/", None, true, Duration::from_secs(1)).err();
-        assert!(why.is_some_and(|w| w.contains("secure")));
+        assert!(why.is_some_and(|w| w.to_string().contains("secure")));
     }
 
     #[test]
