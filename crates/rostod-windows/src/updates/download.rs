@@ -26,8 +26,9 @@ const CHECKSUMS: &str = "SHA256SUMS.txt";
 const SIGNATURE: &str = "SHA256SUMS.txt.minisig";
 /// The key that signs releases (minisign's `.pub` file). Rostod trusts a checksum file only if this key signed it.
 const UPDATE_KEY: &str = include_str!("update-key.pub");
-/// The longest signature file that is read (bytes).
-const MOST_SIGNATURE: u64 = 4 << 10;
+/// The longest signature file that is read (bytes). An SLH-DSA signature, which `minisign` 2 makes, is about 10 000
+/// bytes once written out as text.
+const MOST_SIGNATURE: u64 = 32 << 10;
 /// The longest checksum file that is read (bytes).
 const MOST_CHECKSUMS: u64 = 64 << 10;
 /// The largest installer that is taken (bytes).
@@ -448,9 +449,9 @@ y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+b
             let problem = verify_sums(sums, signature, key).unwrap_err();
             assert!(problem.text.contains(why), "{why}: {problem:?}");
         }
-        // The placeholder that ships until a key is made is not a key.
-        let shipped = verify_sums("test", TEST_SIGNATURE, UPDATE_KEY);
-        assert!(shipped.is_ok() || shipped.unwrap_err().text.contains("no valid key"));
+        // The key that ships is a key (the signature is not its, so only the signature is refused).
+        let shipped = verify_sums("test", TEST_SIGNATURE, UPDATE_KEY).unwrap_err();
+        assert!(!shipped.text.contains("no valid key"), "{shipped:?}");
     }
 
     #[test]
