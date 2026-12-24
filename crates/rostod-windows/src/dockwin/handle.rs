@@ -313,7 +313,9 @@ impl Dock {
 }
 
 impl Drop for Dock {
+    /// Closes the window and waits (for a little while) until it is gone, so that what it reserved on the screen is
+    /// given back before the program ends.
     fn drop(&mut self) {
-        self.handle.post(WM_CLOSE);
+        self.handle.close();
     }
 }
