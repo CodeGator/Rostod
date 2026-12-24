@@ -32,6 +32,9 @@ pub struct Handle {
     pub(super) hwnd: Arc<AtomicIsize>,
 }
 
+/// The longest Quit waits for the window to close (milliseconds).
+const CLOSE_WAIT_MS: u32 = 3_000;
+
 pub(super) static GLOBAL: OnceLock<Handle> = OnceLock::new();
 
 /// The running dock's handle, if one was started.
@@ -230,14 +233,23 @@ impl Handle {
         let hwnd = self.hwnd.load(Ordering::Acquire);
         if hwnd != 0 {
             // SAFETY: `hwnd` is the dock's own window, which stays valid until it is destroyed (the handle is
-            // cleared then). `WM_CLOSE` carries no pointers, and the window's thread handles it.
+            // cleared then). `WM_CLOSE` carries no pointers, and the window's thread handles it. The wait is
+            // bounded, so a window thread that is stuck cannot keep Quit from ending the program.
             unsafe {
-                let _ = SendMessageW(
-                    HWND(hwnd as *mut _),
+                let target = HWND(hwnd as *mut _);
+                let answered = SendMessageTimeoutW(
+                    target,
                     WM_CLOSE,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(0)),
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    CLOSE_WAIT_MS,
+                    None,
                 );
+                if answered.0 == 0 {
+                    // Not answered in time: ask without waiting, and let the program end.
+                    let _ = PostMessageW(Some(target), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
             }
         }
     }

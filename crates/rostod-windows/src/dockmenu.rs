@@ -319,14 +319,20 @@ pub fn show(request: Request) {
     }
 }
 
+/// The largest panel side (px) that is made.
+const MOST_PANEL: i32 = 16_384;
+
 /// A `w` x `h` px panel of the dock's liquid glass, darkened so light text reads on any wallpaper, over the
 /// desktop where its top-left will be (`origin`, screen px): bent at the rim, with an outline and a light rim.
 pub(crate) fn glass_panel(w: i32, h: i32, origin: (i32, i32), scale: f32) -> Bgra {
+    // A size that is zero, negative or absurd must not abort the program (release builds abort on a panic, and a
+    // negative size cast to `u32` would ask for gigabytes): it is held to what a panel can be.
+    let (w, h) = (w.clamp(1, MOST_PANEL), h.clamp(1, MOST_PANEL));
     let (x, y) = origin;
     let wall = wallpaper::desktop_region((x, y, x + w, y + h));
     let rect = (0.0, 0.0, w as f32, h as f32);
     let radius = RADIUS * scale;
-    let mut base = Bgra::new(w as u32, h as u32).expect("a panel has a size");
+    let mut base = Bgra::new(w as u32, h as u32).expect("a panel is held to a size above");
     let glass_layer = wall
         .as_ref()
         .and_then(|w| glass::liquid_glass(w, rect, radius, BAND * scale, (0.0, 0.0), (0.0, 0.0)));

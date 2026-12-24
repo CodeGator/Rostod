@@ -627,7 +627,10 @@ pub fn draw_labels(
 pub fn hiding(img: &Bgra, layout: &Layout, reveal: f32) -> Bgra {
     let reveal = reveal.clamp(0.0, 1.0);
     let eased = 1.0 - (1.0 - reveal).powi(3);
-    let mut out = Bgra::new(img.w, img.h).expect("a window has a size");
+    // An image with no size has nothing to slide.
+    let Some(mut out) = Bgra::new(img.w, img.h) else {
+        return img.clone();
+    };
     // far enough that the plate and the icons rising out of it are all gone when hidden
     let travel = (layout.h as f32 - layout.plate_y).max(layout.plate_y + layout.plate_h);
     let shift = ((1.0 - eased) * travel).round() as i32;

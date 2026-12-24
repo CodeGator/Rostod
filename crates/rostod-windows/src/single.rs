@@ -98,9 +98,12 @@ impl Guard {
             };
             loop {
                 // SAFETY: `event` stays open for the life of this thread, which only waits on it.
-                if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
-                    on_request();
+                if unsafe { WaitForSingleObject(event, INFINITE) } != WAIT_OBJECT_0 {
+                    // A failed wait fails again at once; looping on it would spin a core for the rest of the session.
+                    crate::log::note("watching for a second launch", &"the wait failed");
+                    break;
                 }
+                on_request();
             }
         });
     }
