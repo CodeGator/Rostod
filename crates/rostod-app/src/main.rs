@@ -1,82 +1,123 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::Path;
+
 use rostod_core::apps;
 use rostod_windows::dockwin::Dock;
 use rostod_windows::updates::install::{self, AFTER, INSTALL};
 use rostod_windows::{icon, icons, notice, single, startup, taskbar, tray};
 
-fn main() {
-    // `rostod.exe --scan` prints the discovered app index and exits.
-    if std::env::args().any(|a| a == "--scan") {
-        let index = apps::build_index();
-        for entry in &index {
-            println!(
-                "{:<40} {:<10} {}",
-                entry.name,
-                entry.category().label(),
-                entry.target_label()
-            );
-        }
-        println!("\n{} apps indexed", index.len());
-        return;
-    }
+/// What Rostod was started to do, from its command line.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    /// `--scan`: print the discovered app index and exit.
+    Scan,
+    /// `--write-icon <file>`: write the app's icon file (`assets/rostod.ico`) and exit.
+    WriteIcon(String),
+    /// `--icons`: report which apps yield a real icon, and how many came from the disk cache.
+    Icons,
+    /// `--install-update <job>`: the update's helper, a copy of this program, run from the temporary files, that waits
+    /// for Rostod to close, installs the new version and starts it. It is never a dock. The job is missing if the
+    /// command line did not give one.
+    InstallUpdate(Option<String>),
+    /// The dock itself. `after_update` is the report of an update, when the helper started this copy after one.
+    Dock { after_update: Option<String> },
+}
 
-    // `rostod.exe --write-icon <file>` writes the app's icon file (assets/rostod.ico) and exits.
-    if let Some(at) = std::env::args().position(|a| a == "--write-icon") {
-        let path = std::env::args()
-            .nth(at + 1)
-            .unwrap_or_else(|| "rostod.ico".into());
-        match icon::write_ico(std::path::Path::new(&path)) {
-            Ok(()) => println!("wrote {path}"),
-            Err(err) => eprintln!("could not write {path}: {err}"),
-        }
-        return;
-    }
-
-    // `rostod.exe --icons` reports which apps yield a real icon, and how many
-    // came from the disk cache.
-    if std::env::args().any(|a| a == "--icons") {
-        let index = apps::build_index();
-        let store = apps::store_apps();
-        let (mut ok, mut cached, mut missing) = (0, 0, 0);
-        for entry in index.iter().chain(store.iter()) {
-            match icons::warm(entry) {
-                Ok((w, h, hit)) => {
-                    ok += 1;
-                    if hit {
-                        cached += 1;
-                    }
-                    println!(
-                        "ok    {:<40} {}x{}{}",
-                        entry.name,
-                        w,
-                        h,
-                        if hit { "  cached" } else { "" }
-                    );
-                }
-                Err(reason) => {
-                    missing += 1;
-                    println!(
-                        "none  {:<40} {reason}  [{}]",
-                        entry.name,
-                        entry.parsing_name()
-                    );
-                }
+impl Mode {
+    /// The mode `args` (without the program's own name) ask for. The first of the tools below to be named wins.
+    fn of(args: &[String]) -> Mode {
+        let has = |flag: &str| args.iter().any(|a| a == flag);
+        // What follows `flag`, if `flag` is there at all.
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|at| args.get(at + 1).cloned())
+        };
+        if has("--scan") {
+            Mode::Scan
+        } else if let Some(file) = after("--write-icon") {
+            Mode::WriteIcon(file.unwrap_or_else(|| "rostod.ico".into()))
+        } else if has("--icons") {
+            Mode::Icons
+        } else if let Some(job) = after(INSTALL) {
+            Mode::InstallUpdate(job)
+        } else {
+            Mode::Dock {
+                after_update: after(AFTER).flatten(),
             }
         }
-        println!("\n{ok} icons ({cached} cached), {missing} missing");
-        return;
     }
+}
 
-    // `rostod.exe --install-update <job>` is the update's helper: a copy of this program, run from the temporary
-    // files, that waits for Rostod to close, installs the new version and starts it. It is never a dock.
-    if let Some(at) = std::env::args().position(|a| a == INSTALL) {
-        if let Some(job) = std::env::args().nth(at + 1) {
-            install::run_helper(std::path::Path::new(&job));
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match Mode::of(&args) {
+        Mode::Scan => scan(),
+        Mode::WriteIcon(file) => write_icon(&file),
+        Mode::Icons => report_icons(),
+        Mode::InstallUpdate(job) => {
+            if let Some(job) = job {
+                install::run_helper(Path::new(&job));
+            }
         }
-        return;
+        Mode::Dock { after_update } => run_dock(&args, after_update.as_deref()),
     }
+}
 
+fn scan() {
+    let index = apps::build_index();
+    for entry in &index {
+        println!(
+            "{:<40} {:<10} {}",
+            entry.name,
+            entry.category().label(),
+            entry.target_label()
+        );
+    }
+    println!("\n{} apps indexed", index.len());
+}
+
+fn write_icon(file: &str) {
+    match icon::write_ico(Path::new(file)) {
+        Ok(()) => println!("wrote {file}"),
+        Err(err) => eprintln!("could not write {file}: {err}"),
+    }
+}
+
+fn report_icons() {
+    let index = apps::build_index();
+    let store = apps::store_apps();
+    let (mut ok, mut cached, mut missing) = (0, 0, 0);
+    for entry in index.iter().chain(store.iter()) {
+        match icons::warm(entry) {
+            Ok((w, h, hit)) => {
+                ok += 1;
+                if hit {
+                    cached += 1;
+                }
+                println!(
+                    "ok    {:<40} {}x{}{}",
+                    entry.name,
+                    w,
+                    h,
+                    if hit { "  cached" } else { "" }
+                );
+            }
+            Err(reason) => {
+                missing += 1;
+                println!(
+                    "none  {:<40} {reason}  [{}]",
+                    entry.name,
+                    entry.parsing_name()
+                );
+            }
+        }
+    }
+    println!("\n{ok} icons ({cached} cached), {missing} missing");
+}
+
+fn run_dock(args: &[String], after_update: Option<&str>) {
     // One instance per session; a second launch brings the running dock forward.
     let guard = match single::acquire() {
         single::Acquired::Primary(guard) => guard,
@@ -87,10 +128,7 @@ fn main() {
     };
 
     // Said in the log, so that a start nobody saw can be told from one that never happened.
-    rostod_windows::log::note(
-        "starting",
-        &std::env::args().skip(1).collect::<Vec<_>>().join(" "),
-    );
+    rostod_windows::log::note("starting", &args.join(" "));
 
     // A sign-in entry left by another copy — an install that moved, or a
     // development build, whose console would open at every login — is cleared.
@@ -98,14 +136,11 @@ fn main() {
 
     // Started again by the helper after an update: say so if it did not go well, and clear away what earlier
     // updates left behind.
-    if let Some(at) = std::env::args().position(|a| a == AFTER) {
-        let said = std::env::args()
-            .nth(at + 1)
-            .and_then(|report| install::take_report(std::path::Path::new(&report)))
-            .and_then(|report| report.message());
-        if let Some(said) = said {
-            notice::show(said);
-        }
+    if let Some(said) = after_update
+        .and_then(|report| install::take_report(Path::new(report)))
+        .and_then(|report| report.message())
+    {
+        notice::show(said);
     }
     std::thread::spawn(install::tidy);
 
@@ -123,4 +158,44 @@ fn main() {
     let quit = handle.clone();
     tray::run(move || handle.summon(), move || quit.close());
     drop(dock);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(args: &[&str]) -> Mode {
+        Mode::of(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_command_line_says_what_to_do() {
+        assert_eq!(mode(&[]), Mode::Dock { after_update: None });
+        assert_eq!(mode(&["--startup"]), Mode::Dock { after_update: None });
+        assert_eq!(mode(&["--scan"]), Mode::Scan);
+        assert_eq!(mode(&["--icons"]), Mode::Icons);
+        assert_eq!(
+            mode(&["--write-icon", "a.ico"]),
+            Mode::WriteIcon("a.ico".into())
+        );
+        assert_eq!(
+            mode(&["--write-icon"]),
+            Mode::WriteIcon("rostod.ico".into())
+        );
+        assert_eq!(
+            mode(&["--install-update", "job.json"]),
+            Mode::InstallUpdate(Some("job.json".into()))
+        );
+        // The helper is never a dock, even with no job to do.
+        assert_eq!(mode(&["--install-update"]), Mode::InstallUpdate(None));
+        assert_eq!(
+            mode(&["--after-update", "report.json"]),
+            Mode::Dock {
+                after_update: Some("report.json".into())
+            }
+        );
+        assert_eq!(mode(&["--after-update"]), Mode::Dock { after_update: None });
+        // The tools come before the update's helper, as they always did.
+        assert_eq!(mode(&["--install-update", "j", "--scan"]), Mode::Scan);
+    }
 }
