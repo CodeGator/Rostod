@@ -106,6 +106,12 @@ const SUMMON_MS: u64 = 5000;
 /// The wallpaper may change (a slideshow), so the glass is made again now and then.
 const REFRESH_TIMER: usize = 1;
 const REFRESH_MS: u32 = 30_000;
+/// The wallpaper's files changed (a slideshow moved on, Spotlight changed, a theme was applied).
+const WM_WALL_CHANGED: u32 = WM_APP + 5;
+/// A burst of wallpaper news is acted on once it has been quiet this long, which is also about how long Windows
+/// takes to put the new picture on screen.
+const WALL_TIMER: usize = 5;
+const WALL_SETTLE_MS: u32 = 600;
 /// Drives the hover animation, only while something is moving.
 const ANIM_TIMER: usize = 2;
 const ANIM_MS: u32 = 16;
@@ -360,6 +366,7 @@ fn run(handle: Handle) {
         handle.hwnd.store(hwnd.0 as isize, Ordering::Release);
 
         sources::start(&handle);
+        watch_wallpaper(&handle);
         // The summon shortcut's presses come to the window as a message of its own.
         let target = hwnd.0 as isize;
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
@@ -442,6 +449,16 @@ unsafe extern "system" fn proc(
         }
         // A new desktop picture: what the glass bends is not what is behind the dock any more.
         WM_SETTINGCHANGE if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize => {
+            SetTimer(Some(hwnd), WALL_TIMER, WALL_SETTLE_MS, None);
+            LRESULT(0)
+        }
+        WM_WALL_CHANGED => {
+            // Each report restarts the wait, so a burst of writes is one redraw.
+            SetTimer(Some(hwnd), WALL_TIMER, WALL_SETTLE_MS, None);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == WALL_TIMER => {
+            let _ = KillTimer(Some(hwnd), WALL_TIMER);
             forget_band();
             redraw(hwnd);
             LRESULT(0)
@@ -621,6 +638,7 @@ unsafe extern "system" fn proc(
             let _ = KillTimer(Some(hwnd), ANIM_TIMER);
             let _ = KillTimer(Some(hwnd), AUTO_TIMER);
             let _ = KillTimer(Some(hwnd), REPEAT_TIMER);
+            let _ = KillTimer(Some(hwnd), WALL_TIMER);
             sync_appbar(hwnd, None);
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
@@ -926,6 +944,18 @@ fn wall_behind(want: (i32, i32, i32, i32), across: (i32, i32)) -> Option<Bgra> {
         }
     });
     part
+}
+
+/// Hear when Windows writes a new wallpaper: it keeps the picture it shows (`TranscodedWallpaper`, and the slideshow's
+/// and Spotlight's copies) under the user's Themes folder, so a write there means the desktop is about to look
+/// different. The `WM_SETTINGCHANGE` for it is not sent for slideshows, which is why the folder is watched.
+fn watch_wallpaper(handle: &Handle) {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return;
+    };
+    let themes = std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Themes");
+    let handle = handle.clone();
+    crate::watch::directories(vec![themes], move || handle.wallpaper_changed());
 }
 
 /// Take the kept desktop picture away, so the next layout asks for a fresh one.

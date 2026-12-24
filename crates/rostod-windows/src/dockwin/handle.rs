@@ -238,6 +238,11 @@ impl Handle {
         self.post(WM_FRESH_ICONS);
     }
 
+    /// The desktop picture may have changed (heard from a watched folder): look at what is behind the dock again.
+    pub(super) fn wallpaper_changed(&self) {
+        self.post(WM_WALL_CHANGED);
+    }
+
     /// Close the dock's window and wait until it is gone, so what it reserved on the screen is given back.
     pub fn close(&self) {
         let hwnd = self.hwnd.load(Ordering::Acquire);
