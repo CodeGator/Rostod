@@ -38,10 +38,12 @@ Assert-Tool minisign
 
 if ($Init) {
     if (Test-Path $secretKey) { throw "A key already exists at $secretKey. It is not replaced: back it up and remove it yourself if you mean to." }
+    # The file is the placeholder until a key is made, and only then may it be written over.
+    if (-not (Select-String -Path $publicKey -Pattern 'REPLACE_ME' -Quiet)) { throw "$publicKey already holds a key, so no other is made." }
     New-Item -ItemType Directory -Force (Split-Path $secretKey) | Out-Null
     # Asks for a passphrase. Choose one, and keep it and the key file somewhere safe: a lost key cannot be replaced
     # for copies already installed.
-    Invoke-Native { minisign -G -p $publicKey -s $secretKey -c 'Rostod update key' }
+    Invoke-Native { minisign -G -f -p $publicKey -s $secretKey -c 'Rostod update key' }
     Write-Host "`nPublic key written to $publicKey. Commit it, and back up $secretKey."
     return
 }
