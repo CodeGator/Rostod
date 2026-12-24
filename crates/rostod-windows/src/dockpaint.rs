@@ -160,7 +160,9 @@ impl Layout {
             .map(|i| self.icon * scale_of(i))
             .sum::<f32>()
             + self.count.saturating_sub(1) as f32 * self.gap;
-        let plate_w = content + self.pad * 2.0;
+        // The divider's room is in the row of icons (below), so it is in the plate: without it the last icon
+        // would run into the plate's right padding.
+        let plate_w = content + self.divider + self.pad * 2.0;
         let plate_x = (self.w as f32 - plate_w) / 2.0;
         // the edge the icons are lined up on: their bottoms at the bottom of the screen, their tops at the top
         let foot = if self.flip {
@@ -823,6 +825,29 @@ mod tests {
         assert_eq!(m[0], 1.0);
         // no pointer: everything at rest
         assert!(layout.magnification(None).iter().all(|&s| s == 1.0));
+    }
+
+    #[test]
+    fn the_plate_has_the_same_margin_on_both_sides_of_the_icons() {
+        for divider_after in [None, Some(0), Some(2)] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let layout = Layout::with_divider(6, scale, divider_after);
+                for magnified in [1.0, 1.8] {
+                    let mut scales = vec![1.0; 6];
+                    scales[3] = magnified;
+                    let frame = layout.frame(&scales);
+                    let (plate_x, _, plate_w, _) = frame.plate;
+                    let first = frame.icons.first().unwrap();
+                    let last = frame.icons.last().unwrap();
+                    let left = first.x - plate_x;
+                    let right = plate_x + plate_w - (last.x + last.size);
+                    assert!(
+                        (left - right).abs() < 0.01,
+                        "divider {divider_after:?}, scale {scale}, magnified {magnified}: {left} left, {right} right"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
