@@ -40,7 +40,7 @@ How it is built:
   `...\Rostod\dev\dock` for a build run from `target`): pages, apps, and the preferences. The
   first page is always "Dock" and cannot be renamed or deleted.
 - `rostod-app` is now only `main.rs`: single instance, the dock, and the tray's message loop
-  (`tray::run`). `rostod.exe --scan`, `--icons` and `--write-icon <file>` still work.
+  (`tray::run`). `rostod.exe --scan`, `--icons` and `--write-icon <file>` still work in debug builds (a release has no developer tools).
 - `rostod-windows/build.rs` builds the Open Source list for About from `Cargo.lock`.
 
 Behaviour worth knowing:
@@ -67,7 +67,7 @@ edge with auto-hide or reserved space, and a display other than the primary one 
 one on the author's machine).
 
 The icon (`icon.rs`) is drawn in code at any size. `assets/rostod.ico` is made from it with
-`rostod.exe --write-icon assets\rostod.ico`. The exe itself has no icon embedded, so Explorer
+`cargo run -p rostod-app -- --write-icon assets\rostod.ico`. The exe itself has no icon embedded, so Explorer
 shows a generic one for `rostod.exe`; the tray, installer and shortcuts use the new one.
 
 ## The console window at sign-in (December 8, 2026)

@@ -2,19 +2,28 @@
 
 use std::path::Path;
 
+#[cfg(debug_assertions)]
 use rostod_core::apps;
 use rostod_windows::dockwin::Dock;
 use rostod_windows::updates::install::{self, AFTER, INSTALL};
-use rostod_windows::{icon, icons, notice, single, startup, taskbar, tray};
+#[cfg(debug_assertions)]
+use rostod_windows::{icon, icons};
+use rostod_windows::{notice, single, startup, taskbar, tray};
 
 /// What Rostod was started to do, from its command line.
+///
+/// The three tools for developers (`--scan`, `--write-icon`, `--icons`) are in debug builds only: a release is a
+/// program with no console, where they could print nowhere, and an installed Rostod has no use for them.
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     /// `--scan`: print the discovered app index and exit.
+    #[cfg(debug_assertions)]
     Scan,
     /// `--write-icon <file>`: write the app's icon file (`assets/rostod.ico`) and exit.
+    #[cfg(debug_assertions)]
     WriteIcon(String),
     /// `--icons`: report which apps yield a real icon, and how many came from the disk cache.
+    #[cfg(debug_assertions)]
     Icons,
     /// `--install-update <job>`: the update's helper, a copy of this program, run from the temporary files, that waits
     /// for Rostod to close, installs the new version and starts it. It is never a dock. The job is missing if the
@@ -27,6 +36,7 @@ enum Mode {
 impl Mode {
     /// The mode `args` (without the program's own name) ask for. The first of the tools below to be named wins.
     fn of(args: &[String]) -> Mode {
+        #[cfg(debug_assertions)]
         let has = |flag: &str| args.iter().any(|a| a == flag);
         // What follows `flag`, if `flag` is there at all.
         let after = |flag: &str| {
@@ -34,13 +44,19 @@ impl Mode {
                 .position(|a| a == flag)
                 .map(|at| args.get(at + 1).cloned())
         };
-        if has("--scan") {
-            Mode::Scan
-        } else if let Some(file) = after("--write-icon") {
-            Mode::WriteIcon(file.unwrap_or_else(|| "rostod.ico".into()))
-        } else if has("--icons") {
-            Mode::Icons
-        } else if let Some(job) = after(INSTALL) {
+        #[cfg(debug_assertions)]
+        {
+            if has("--scan") {
+                return Mode::Scan;
+            }
+            if let Some(file) = after("--write-icon") {
+                return Mode::WriteIcon(file.unwrap_or_else(|| "rostod.ico".into()));
+            }
+            if has("--icons") {
+                return Mode::Icons;
+            }
+        }
+        if let Some(job) = after(INSTALL) {
             Mode::InstallUpdate(job)
         } else {
             Mode::Dock {
@@ -53,8 +69,11 @@ impl Mode {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match Mode::of(&args) {
+        #[cfg(debug_assertions)]
         Mode::Scan => scan(),
+        #[cfg(debug_assertions)]
         Mode::WriteIcon(file) => write_icon(&file),
+        #[cfg(debug_assertions)]
         Mode::Icons => report_icons(),
         Mode::InstallUpdate(job) => {
             if let Some(job) = job {
@@ -65,6 +84,7 @@ fn main() {
     }
 }
 
+#[cfg(debug_assertions)]
 fn scan() {
     let index = apps::build_index();
     for entry in &index {
@@ -78,6 +98,7 @@ fn scan() {
     println!("\n{} apps indexed", index.len());
 }
 
+#[cfg(debug_assertions)]
 fn write_icon(file: &str) {
     match icon::write_ico(Path::new(file)) {
         Ok(()) => println!("wrote {file}"),
@@ -85,6 +106,7 @@ fn write_icon(file: &str) {
     }
 }
 
+#[cfg(debug_assertions)]
 fn report_icons() {
     let index = apps::build_index();
     let store = apps::store_apps();
@@ -172,16 +194,21 @@ mod tests {
     fn the_command_line_says_what_to_do() {
         assert_eq!(mode(&[]), Mode::Dock { after_update: None });
         assert_eq!(mode(&["--startup"]), Mode::Dock { after_update: None });
-        assert_eq!(mode(&["--scan"]), Mode::Scan);
-        assert_eq!(mode(&["--icons"]), Mode::Icons);
-        assert_eq!(
-            mode(&["--write-icon", "a.ico"]),
-            Mode::WriteIcon("a.ico".into())
-        );
-        assert_eq!(
-            mode(&["--write-icon"]),
-            Mode::WriteIcon("rostod.ico".into())
-        );
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(mode(&["--scan"]), Mode::Scan);
+            assert_eq!(mode(&["--icons"]), Mode::Icons);
+            assert_eq!(
+                mode(&["--write-icon", "a.ico"]),
+                Mode::WriteIcon("a.ico".into())
+            );
+            assert_eq!(
+                mode(&["--write-icon"]),
+                Mode::WriteIcon("rostod.ico".into())
+            );
+            // The tools come before the update's helper, as they always did.
+            assert_eq!(mode(&["--install-update", "j", "--scan"]), Mode::Scan);
+        }
         assert_eq!(
             mode(&["--install-update", "job.json"]),
             Mode::InstallUpdate(Some("job.json".into()))
@@ -195,7 +222,14 @@ mod tests {
             }
         );
         assert_eq!(mode(&["--after-update"]), Mode::Dock { after_update: None });
-        // The tools come before the update's helper, as they always did.
-        assert_eq!(mode(&["--install-update", "j", "--scan"]), Mode::Scan);
+    }
+
+    /// A release has no developer tools: their flags are only arguments, and the dock starts.
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_release_ignores_the_developer_tools() {
+        for flag in ["--scan", "--icons", "--write-icon"] {
+            assert_eq!(mode(&[flag]), Mode::Dock { after_update: None });
+        }
     }
 }

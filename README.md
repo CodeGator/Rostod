@@ -104,12 +104,13 @@ cargo build --release -p rostod-app
 cargo run --release -p rostod-app
 ```
 
-Command-line options:
+Command-line options, for developers: these are in debug builds only (`cargo run -p rostod-app -- <option>`); a
+release build has none of them.
 
 - `rostod.exe --scan` prints the discovered app index and exits.
 - `rostod.exe --icons` reports which apps yield a real icon.
 - `rostod.exe --write-icon <file>` writes the app icon. The icon is drawn in code at any size;
-  `assets\rostod.ico` is made with `rostod.exe --write-icon assets\rostod.ico`.
+  `assets\rostod.ico` is made with `cargo run -p rostod-app -- --write-icon assets\rostod.ico`.
 
 Build the Windows installer (output: `target\installer\Rostod-<version>-x64.msi`):
 
