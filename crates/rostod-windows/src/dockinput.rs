@@ -153,7 +153,29 @@ struct Input {
     title: Option<Bgra>,
     origin: (i32, i32),
     caret_on: bool,
+    /// The first half of a character beyond the Basic Multilingual Plane, which `WM_CHAR` delivers in two.
+    high: Option<u16>,
     on_done: Option<Box<dyn FnOnce(String)>>,
+}
+
+/// The character a `WM_CHAR` code unit completes, if it does. Windows delivers the characters beyond the Basic
+/// Multilingual Plane (most emoji, some CJK) as two surrogate units in turn; `high` holds the first until the second
+/// comes. A half that has no other half is dropped.
+fn utf16_char(high: &mut Option<u16>, unit: u16) -> Option<char> {
+    match unit {
+        0xD800..=0xDBFF => {
+            *high = Some(unit);
+            None
+        }
+        0xDC00..=0xDFFF => {
+            let first = high.take()?;
+            char::decode_utf16([first, unit]).next()?.ok()
+        }
+        _ => {
+            *high = None;
+            char::from_u32(u32::from(unit))
+        }
+    }
 }
 
 thread_local! {
@@ -229,6 +251,7 @@ pub fn show(request: Request) {
             title,
             origin: (x, y),
             caret_on: true,
+            high: None,
             on_done: Some(request.on_done),
         });
     });
@@ -357,7 +380,12 @@ unsafe extern "system" fn proc(
 ) -> LRESULT {
     match message {
         WM_CHAR => {
-            if let Some(c) = char::from_u32(wparam.0 as u32) {
+            let typed = INPUT.with(|i| {
+                i.borrow_mut()
+                    .as_mut()
+                    .and_then(|input| utf16_char(&mut input.high, wparam.0 as u16))
+            });
+            if let Some(c) = typed {
                 edit(hwnd, |e| e.insert(c));
             }
             LRESULT(0)
@@ -407,6 +435,25 @@ unsafe extern "system" fn proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_beyond_the_basic_plane_comes_in_two_halves() {
+        let mut high = None;
+        assert_eq!(utf16_char(&mut high, u16::from(b'a')), Some('a'));
+        // U+1F600 is D83D DE00.
+        assert_eq!(utf16_char(&mut high, 0xD83D), None);
+        assert_eq!(utf16_char(&mut high, 0xDE00), Some('\u{1F600}'));
+        assert_eq!(high, None);
+        // A second half alone, and a first half given up on, are nothing.
+        assert_eq!(utf16_char(&mut high, 0xDE00), None);
+        assert_eq!(utf16_char(&mut high, 0xD83D), None);
+        assert_eq!(utf16_char(&mut high, u16::from(b'b')), Some('b'));
+        assert_eq!(
+            utf16_char(&mut high, 0xDE00),
+            None,
+            "the lone half was dropped"
+        );
+    }
 
     #[test]
     fn typing_replaces_the_selected_name_and_then_adds_at_the_caret() {

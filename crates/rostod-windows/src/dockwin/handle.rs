@@ -84,6 +84,22 @@ impl Handle {
         });
     }
 
+    /// Put several apps at the end of the page being shown, and save once: a handful of files dropped together is
+    /// one change, not one write (with a backup and a flush) for each.
+    pub fn add_many(&self, entries: &[AppEntry]) {
+        self.edit(|s| {
+            let page = s.file.current;
+            let mut changed = false;
+            for entry in entries {
+                if !s.known.iter().any(|e| e.key == entry.key) {
+                    s.known.push(entry.clone());
+                }
+                changed |= s.file.add(page, &entry.key);
+            }
+            changed
+        });
+    }
+
     /// Take an app off the page being shown (it stays on any other page it is on).
     pub fn remove(&self, key: &str) {
         self.edit(|s| {

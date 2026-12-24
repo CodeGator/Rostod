@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -32,10 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageTimeoutW,
     SetTimer, ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_ARROW, MA_NOACTIVATE, MSG,
-    SMTO_ABORTIFHUNG, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_ACCEPTFILES,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SMTO_ABORTIFHUNG, SPI_SETDESKWALLPAPER, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use rostod_core::apps::{AppEntry, Target};
@@ -251,6 +252,9 @@ struct State {
     bar_set_at: Option<Instant>,
     /// The next redraw may reuse the desktop picture behind the dock (a scroll does not change what is behind).
     keep_wall: bool,
+    /// The desktop along the whole row the dock can be in, kept for a little while so that a page with more or fewer
+    /// apps (a dock of another width) does not ask Windows for the picture behind it again.
+    band: Option<WallBand>,
     auto_hide: bool,
     reveal: f32,
     reveal_goal: f32,
@@ -342,6 +346,7 @@ fn run(handle: Handle) {
                 bar_registered: false,
                 bar_set_at: None,
                 keep_wall: false,
+                band: None,
                 auto_hide: false,
                 reveal: 1.0,
                 reveal_goal: 1.0,
@@ -431,6 +436,13 @@ unsafe extern "system" fn proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
+            forget_band();
+            redraw(hwnd);
+            LRESULT(0)
+        }
+        // A new desktop picture: what the glass bends is not what is behind the dock any more.
+        WM_SETTINGCHANGE if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize => {
+            forget_band();
             redraw(hwnd);
             LRESULT(0)
         }
@@ -456,16 +468,18 @@ unsafe extern "system" fn proc(
             let drop = HDROP(wparam.0 as *mut _);
             let count = DragQueryFileW(drop, u32::MAX, None);
             let handle = STATE.with(|s| s.borrow().as_ref().map(|st| st.handle.clone()));
+            let mut entries = Vec::new();
             for i in 0..count {
                 let len = DragQueryFileW(drop, i, None) as usize;
                 let mut buf = vec![0u16; len + 1];
                 let got = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
                 let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..got]));
-                if let (Some(handle), Some(entry)) = (&handle, entry_for_path(path)) {
-                    handle.add(&entry);
-                }
+                entries.extend(entry_for_path(path));
             }
             DragFinish(drop);
+            if let Some(handle) = &handle {
+                handle.add_many(&entries);
+            }
             LRESULT(0)
         }
         // Another bar came, went or moved: place ours again (the shell's own echo of our doing so is ignored).
@@ -807,8 +821,12 @@ fn redraw(hwnd: HWND) {
                 .is_some_and(|l| (l.w, l.h) == (layout.w, layout.h));
         (keep && same).then(|| state.wall.take()).flatten()
     });
-    let wall: Option<Bgra> =
-        kept.or_else(|| wallpaper::desktop_region((x, y, x + layout.w, y + layout.h)));
+    let wall: Option<Bgra> = kept.or_else(|| {
+        wall_behind(
+            (x, y, x + layout.w, y + layout.h),
+            (work.x, work.x + work.w),
+        )
+    });
     if std::env::var_os("ROSTOD_DEBUG_DOCK").is_some() {
         eprintln!(
             "dock: capture {:?}, {}x{} px, {} apps{}",
@@ -854,6 +872,67 @@ fn redraw(hwnd: HWND) {
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 }
             }
+        }
+    });
+}
+
+/// The desktop along a row of the screen, kept: the part of the desktop `across` (screen x, from and to) wide and as tall
+/// as the dock's window, at the window's place. The picture is not Rostod's to change, and Windows is slow to give
+/// it (about 70 ms), so it is kept for [`WALL_KEPT`] unless the desktop picture or the displays change.
+struct WallBand {
+    /// Screen pixels: left, top, right, bottom.
+    rect: (i32, i32, i32, i32),
+    taken: Instant,
+    pixels: Bgra,
+}
+
+/// How long the picture behind the dock is trusted. The dock looks at its surroundings again every
+/// [`REFRESH_MS`], so this is a little less than that: a wallpaper slideshow is caught as soon as it was.
+const WALL_KEPT: Duration = Duration::from_secs(25);
+
+/// What is behind the dock window `want` (screen pixels), taken from the kept band when it holds it, otherwise from
+/// Windows, which also renews the band for the whole row `across`.
+fn wall_behind(want: (i32, i32, i32, i32), across: (i32, i32)) -> Option<Bgra> {
+    let kept = STATE.with(|s| {
+        let s = s.borrow();
+        let band = s.as_ref()?.band.as_ref()?;
+        let inside = band.rect.0 <= want.0
+            && band.rect.1 <= want.1
+            && want.2 <= band.rect.2
+            && want.3 <= band.rect.3;
+        (inside && band.taken.elapsed() < WALL_KEPT)
+            .then(|| wallpaper::crop(&band.pixels, (band.rect.0, band.rect.1), want))
+            .flatten()
+    });
+    if kept.is_some() {
+        return kept;
+    }
+    let rect = (across.0.min(want.0), want.1, across.1.max(want.2), want.3);
+    let pixels = wallpaper::desktop_region(rect)?;
+    // Windows gives less if part of the row is off the desktop, and then there is no telling where it is.
+    let whole = i32::try_from(pixels.w).ok() == Some(rect.2 - rect.0)
+        && i32::try_from(pixels.h).ok() == Some(rect.3 - rect.1);
+    if !whole {
+        return wallpaper::desktop_region(want);
+    }
+    let part = wallpaper::crop(&pixels, (rect.0, rect.1), want);
+    STATE.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            state.band = Some(WallBand {
+                rect,
+                taken: Instant::now(),
+                pixels,
+            });
+        }
+    });
+    part
+}
+
+/// Take the kept desktop picture away, so the next layout asks for a fresh one.
+fn forget_band() {
+    STATE.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            state.band = None;
         }
     });
 }

@@ -68,17 +68,8 @@ impl Layout {
     pub fn with_divider(count: usize, scale: f32, divider_after: Option<usize>) -> Layout {
         let divider_after = divider_after.filter(|&i| i + 1 < count);
         let s = if scale > 0.1 { scale } else { 1.0 };
-        let n = count.max(1) as f32;
         let (icon, gap, pad) = ((ICON * s).round(), GAP * s, PAD * s);
-        let divider = if divider_after.is_some() {
-            gap + 1.0
-        } else {
-            0.0
-        };
-        let rest_w = n * icon + (n - 1.0) * gap + divider + pad * 2.0;
-        // at most this many icons are enlarged at once, so the plate never grows by more than that
-        let reach = ((2.0 * REACH * icon / (icon + gap)).floor() + 1.0).min(n);
-        let w = (rest_w + reach * (MAGNIFY - 1.0) * icon + SIDE * 2.0 * s).ceil();
+        let (divider, rest_w, w) = widths(count, s, divider_after.is_some());
         let first = (w - rest_w) / 2.0 + pad;
         Layout {
             scale: s,
@@ -110,8 +101,14 @@ impl Layout {
     /// The most icons, besides the `fixed` ones, that fit a window no wider than `avail` px at `scale`, with the
     /// divider after item `divider_after`. At least 1.
     pub fn capacity(fixed: usize, scale: f32, avail: i32, divider_after: Option<usize>) -> usize {
+        let s = if scale > 0.1 { scale } else { 1.0 };
         (1..=512)
-            .take_while(|&n| Layout::with_divider(fixed + n, scale, divider_after).w <= avail)
+            .take_while(|&n| {
+                let count = fixed + n;
+                // As `with_divider` has it, without making a whole layout for each count tried.
+                let divider = divider_after.is_some_and(|i| i + 1 < count);
+                widths(count, s, divider).2 as i32 <= avail
+            })
             .last()
             .unwrap_or(1)
     }
@@ -190,6 +187,19 @@ impl Layout {
             divider_x,
         }
     }
+}
+
+/// What a row of `count` icons at scale `s` takes across: the divider's room (0 with no divider), the width at rest, and the
+/// window's width, which has room for the plate at its widest with the icons magnified.
+fn widths(count: usize, s: f32, divider: bool) -> (f32, f32, f32) {
+    let n = count.max(1) as f32;
+    let (icon, gap, pad) = ((ICON * s).round(), GAP * s, PAD * s);
+    let divider = if divider { gap + 1.0 } else { 0.0 };
+    let rest_w = n * icon + (n - 1.0) * gap + divider + pad * 2.0;
+    // at most this many icons are enlarged at once, so the plate never grows by more than that
+    let reach = ((2.0 * REACH * icon / (icon + gap)).floor() + 1.0).min(n);
+    let w = (rest_w + reach * (MAGNIFY - 1.0) * icon + SIDE * 2.0 * s).ceil();
+    (divider, rest_w, w)
 }
 
 /// One icon's place: left edge, the y of the edge it is lined up on (`foot`: its bottom, or its top in a dock
@@ -366,7 +376,11 @@ pub(crate) fn draw_icon_clipped(
     opacity: f32,
     clip: (i32, i32),
 ) {
-    if size < 1.0 {
+    // An icon with no pixels, or fewer than it says, has nothing to draw (and a panic here ends the program).
+    let wanted = (icon.w as usize)
+        .saturating_mul(icon.h as usize)
+        .saturating_mul(4);
+    if size < 1.0 || icon.w == 0 || icon.h == 0 || icon.rgba.len() < wanted {
         return;
     }
     let (iw, ih) = (icon.w as i32, icon.h as i32);
@@ -825,6 +839,53 @@ mod tests {
         assert_eq!(m[0], 1.0);
         // no pointer: everything at rest
         assert!(layout.magnification(None).iter().all(|&s| s == 1.0));
+    }
+
+    #[test]
+    fn the_capacity_is_what_a_layout_of_that_many_icons_would_fit() {
+        for (fixed, divider_after) in [(2, Some(0)), (4, Some(1)), (3, None)] {
+            for scale in [0.0, 1.0, 1.5, 2.0] {
+                for avail in [100, 400, 900, 1700, 3000] {
+                    let by_layout = (1..=512)
+                        .take_while(|&n| {
+                            Layout::with_divider(fixed + n, scale, divider_after).w <= avail
+                        })
+                        .last()
+                        .unwrap_or(1);
+                    assert_eq!(
+                        Layout::capacity(fixed, scale, avail, divider_after),
+                        by_layout,
+                        "{fixed} fixed, {divider_after:?}, scale {scale}, {avail} px"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_without_its_pixels_is_not_drawn_and_does_not_stop_the_program() {
+        let mut img = Bgra::new(32, 32).unwrap();
+        let before = img.clone();
+        for icon in [
+            Pixels {
+                w: 0,
+                h: 0,
+                rgba: vec![],
+            },
+            Pixels {
+                w: 4,
+                h: 4,
+                rgba: vec![255; 10],
+            },
+            Pixels {
+                w: 0,
+                h: 4,
+                rgba: vec![255; 64],
+            },
+        ] {
+            draw_icon(&mut img, &icon, 2.0, 2.0, 16.0);
+        }
+        assert_eq!(img, before);
     }
 
     #[test]

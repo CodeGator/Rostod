@@ -77,6 +77,29 @@ fn copy_rows(
     }
 }
 
+/// The part `want` (screen pixels) of `src`, a picture of the desktop whose top-left is at screen pixel `at`. `None` if
+/// any of `want` is outside `src`.
+pub fn crop(src: &Bgra, at: (i32, i32), want: (i32, i32, i32, i32)) -> Option<Bgra> {
+    let (x0, y0) = (want.0.checked_sub(at.0)?, want.1.checked_sub(at.1)?);
+    let (cw, ch) = (want.2.checked_sub(want.0)?, want.3.checked_sub(want.1)?);
+    if x0 < 0 || y0 < 0 || cw <= 0 || ch <= 0 {
+        return None;
+    }
+    let (x1, y1) = (x0.checked_add(cw)?, y0.checked_add(ch)?);
+    if x1 > i32::try_from(src.w).ok()? || y1 > i32::try_from(src.h).ok()? {
+        return None;
+    }
+    let mut out = Bgra::new(cw as u32, ch as u32)?;
+    copy_rows(
+        &src.data,
+        src.w as usize,
+        (x0 as usize, y0 as usize),
+        (cw as usize, ch as usize),
+        &mut out.data,
+    );
+    Some(out)
+}
+
 /// The part of the desktop inside `(left, top, right, bottom)` (screen pixels), at full resolution. `None` when Explorer is not
 /// answering or the rect is off the desktop; the caller then draws a plain plate.
 pub fn desktop_region((left, top, right, bottom): (i32, i32, i32, i32)) -> Option<Bgra> {
@@ -92,10 +115,13 @@ pub fn desktop_region((left, top, right, bottom): (i32, i32, i32, i32)) -> Optio
     if unsafe { IsHungAppWindow(host) }.as_bool() {
         return None;
     }
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
     let (x0, y0, x1, y1) = region_in_host(&want, &r);
     let (cw, ch) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let mut out = Bgra::new(cw, ch)?;
+    // `PrintWindow` draws the window from its top-left corner and stops at the edge of the bitmap it is given, so a
+    // bitmap that reaches only as far as the region's far corner is all that is needed: on a large desktop that is a
+    // good deal less to paint than the whole of it (about 70 ms for 3440 x 2880 px, mostly in the painting).
+    let (w, h) = (x1, y1);
 
     // SAFETY: the DC and the bitmap are made here and released before the block ends. `info` outlives `CreateDIBSection`.
     unsafe {
@@ -168,6 +194,30 @@ mod tests {
     }
 
     #[test]
+    fn a_part_is_cut_out_of_a_picture_of_the_desktop() {
+        // A 4 x 3 picture whose top-left is at screen (10, 20); each pixel's blue is its place in it.
+        let mut src = Bgra::new(4, 3).unwrap();
+        for (i, p) in src.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *p = [i as u8, 0, 0, 255];
+        }
+        let part = crop(&src, (10, 20), (11, 21, 13, 23)).unwrap();
+        assert_eq!((part.w, part.h), (2, 2));
+        let blues: Vec<u8> = part.data.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        assert_eq!(blues, [5, 6, 9, 10]);
+        // The whole of it, and anything not wholly inside, which is not cut at all.
+        assert_eq!(crop(&src, (10, 20), (10, 20, 14, 23)).unwrap(), src);
+        for outside in [
+            (9, 20, 12, 22),
+            (10, 19, 12, 22),
+            (10, 20, 15, 22),
+            (10, 20, 12, 24),
+            (12, 21, 12, 22),
+        ] {
+            assert_eq!(crop(&src, (10, 20), outside), None, "{outside:?}");
+        }
+    }
+
+    #[test]
     fn a_region_inside_the_desktop_is_the_same_region_in_the_hosts_pixels() {
         // a host that starts left of the screen's origin, as a second monitor to the left does
         let host = rect(-1920, 0, 1920, 1080);
@@ -217,5 +267,41 @@ mod tests {
         copy_rows(&all, 4, (0, 0), (4, 3), &mut whole);
         assert_eq!(whole, all);
         copy_rows(&all, 4, (3, 2), (0, 0), &mut []);
+    }
+
+    /// Needs a desktop to look at: `cargo test -p rostod-windows -- --ignored --nocapture`. A region captured on its
+    /// own must be what that part of a capture of the whole desktop is, and cheaper to get.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_region_is_the_same_as_that_part_of_the_whole_desktop() {
+        let (_, host) = desktop_host().expect("a desktop");
+        let whole =
+            desktop_region((host.left, host.top, host.right, host.bottom)).expect("the desktop");
+        let width = (host.right - host.left) as usize;
+        let (w, h) = (host.right - host.left, host.bottom - host.top);
+        for (x, y, cw, ch) in [
+            (0, 0, 100, 100),
+            (200, h / 2, 700, 150),
+            (w - 300, h - 120, 300, 120),
+        ] {
+            let t = std::time::Instant::now();
+            let part = desktop_region((
+                host.left + x,
+                host.top + y,
+                host.left + x + cw,
+                host.top + y + ch,
+            ))
+            .expect("a region");
+            eprintln!("{cw}x{ch} at {x},{y}: {:?}", t.elapsed());
+            let mut expected = Vec::new();
+            for row in y..y + ch {
+                let at = (row as usize * width + x as usize) * 4;
+                expected.extend_from_slice(&whole.data[at..at + cw as usize * 4]);
+            }
+            assert_eq!(part.data, expected, "{cw}x{ch} at {x},{y}");
+        }
+        let t = std::time::Instant::now();
+        let _ = desktop_region((host.left, host.top, host.right, host.bottom));
+        eprintln!("the whole {w}x{h}: {:?}", t.elapsed());
     }
 }
