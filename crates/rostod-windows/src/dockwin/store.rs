@@ -1,6 +1,7 @@
 //! The dock file on disk: where it lives, reading it without ever mistaking an unreadable file for a new one, and
 //! saving it so that a failure is noticed.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rostod_core::dock::{self as list_file, Dock as DockFile};
@@ -97,8 +98,12 @@ pub(super) fn write_file(
         }
     }
     // Written beside the file and moved over it, so a crash cannot leave half a file.
+    // The data reaches the disk before the rename does: otherwise a power cut could leave the real file empty.
     let temp = path.with_extension("tmp");
-    std::fs::write(&temp, list_file::render(file))?;
+    let mut written = std::fs::File::create(&temp)?;
+    written.write_all(list_file::render(file).as_bytes())?;
+    written.sync_all()?;
+    drop(written);
     std::fs::rename(&temp, path)
 }
 

@@ -635,11 +635,8 @@ fn redraw(hwnd: HWND) {
         let state = s.as_mut()?;
         // The docked keys that can be resolved to an app, in order; one that cannot (a Store app not found
         // yet, an app since uninstalled) stays in the list but is left out of the picture.
-        let (all, page, prefs, page_name): (Vec<AppEntry>, usize, Prefs, String) = state
-            .handle
-            .shared
-            .lock()
-            .map(|shared| {
+        let (all, page, prefs, page_name): (Vec<AppEntry>, usize, Prefs, String) =
+            state.handle.with_shared(|shared| {
                 (
                     shared
                         .file
@@ -652,8 +649,7 @@ fn redraw(hwnd: HWND) {
                     shared.file.prefs.clone(),
                     shared.file.current_page().name.clone(),
                 )
-            })
-            .unwrap_or_default();
+            });
 
         sync_hotkey(state, &prefs.hotkey);
         // the display the preferences name; the one the app sent only if none can be found

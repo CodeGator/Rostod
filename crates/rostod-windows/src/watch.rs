@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
     FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
@@ -31,15 +31,55 @@ pub fn directories(roots: Vec<PathBuf>, changed: impl Fn() + Send + Sync + 'stat
     }
 }
 
+/// How long before a folder that cannot be watched is tried again.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Watch `root` for as long as the program runs: when the folder cannot be opened, or the system stops reporting on
+/// it (it was deleted, or a drive went away), say so once and try again later, so that a folder that comes back is
+/// heard again.
 fn watch(root: &Path, changed: &(dyn Fn() + Send + Sync)) {
+    let mut said = false;
+    let mut listened = false;
+    loop {
+        match open(root) {
+            Some(dir) => {
+                said = false;
+                // What happened while no one was listening is not known, so a look is asked for.
+                if listened {
+                    changed();
+                }
+                listened = true;
+                let why = listen(dir, changed);
+                // SAFETY: `dir` was opened above and is closed once, here, after `listen` has returned.
+                let _ = unsafe { CloseHandle(dir) };
+                crate::log::note(
+                    "watching a folder",
+                    &format_args!("{}: {why}", root.display()),
+                );
+            }
+            None if !said => {
+                said = true;
+                crate::log::note(
+                    "watching a folder",
+                    &format_args!("{} could not be opened", root.display()),
+                );
+            }
+            None => {}
+        }
+        std::thread::sleep(RETRY);
+    }
+}
+
+/// `root`, opened so that changes under it can be read.
+fn open(root: &Path) -> Option<HANDLE> {
     let wide: Vec<u16> = root
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
     // SAFETY: `wide` is NUL-terminated and outlives the call. `FILE_FLAG_BACKUP_SEMANTICS` is what lets a directory
-    // be opened, and the handle is closed below.
-    let Ok(dir) = (unsafe {
+    // be opened; the caller closes the handle.
+    unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
             FILE_LIST_DIRECTORY.0,
@@ -49,9 +89,12 @@ fn watch(root: &Path, changed: &(dyn Fn() + Send + Sync)) {
             FILE_FLAG_BACKUP_SEMANTICS,
             None,
         )
-    }) else {
-        return;
-    };
+    }
+    .ok()
+}
+
+/// Call `changed` for each report of a change in `dir`, until the system stops reporting. Gives why it did.
+fn listen(dir: HANDLE, changed: &(dyn Fn() + Send + Sync)) -> windows::core::Error {
     // What changed is not read, only that something did, so the buffer's contents never matter (and when it
     // overflows the call still returns, which is as good a signal). It is `u32`s because the system wants it
     // aligned to a DWORD.
@@ -74,13 +117,11 @@ fn watch(root: &Path, changed: &(dyn Fn() + Send + Sync)) {
                 None,
             )
         };
-        if read.is_err() {
-            break;
+        if let Err(why) = read {
+            return why;
         }
         changed();
     }
-    // SAFETY: `dir` was opened above and is closed once, here.
-    let _ = unsafe { CloseHandle(dir) };
 }
 
 #[cfg(test)]

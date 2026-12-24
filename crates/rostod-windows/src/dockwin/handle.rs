@@ -43,12 +43,20 @@ pub fn global() -> Option<Handle> {
 }
 
 impl Handle {
+    /// Run `f` on the dock's shared state, under its lock. A thread that panicked while holding the lock left the
+    /// state whole (every change is one call into `Dock`), so a poisoned lock is taken as it is: giving up on it
+    /// would drop the user's edits without a word.
+    pub(super) fn with_shared<R>(&self, f: impl FnOnce(&mut Shared) -> R) -> R {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut shared)
+    }
+
     /// The dock's preferences.
     pub fn prefs(&self) -> Prefs {
-        self.shared
-            .lock()
-            .map(|s| s.file.prefs.clone())
-            .unwrap_or_default()
+        self.with_shared(|s| s.file.prefs.clone())
     }
 
     /// Change the dock's preferences.
@@ -62,7 +70,7 @@ impl Handle {
 
     /// Whether the app with this key is on the page being shown.
     pub fn docked(&self, key: &str) -> bool {
-        self.shared.lock().map(|s| s.file.has(key)).unwrap_or(false)
+        self.with_shared(|s| s.file.has(key))
     }
 
     /// Put an app at the end of the page being shown.
@@ -98,10 +106,7 @@ impl Handle {
     /// Add an empty page and show it.
     /// The name a new page would be given if the user did not choose one.
     pub fn suggested_page_name(&self) -> String {
-        self.shared
-            .lock()
-            .map(|s| s.file.free_page_name())
-            .unwrap_or_default()
+        self.with_shared(|s| s.file.free_page_name())
     }
 
     /// Add a page called `name` and show it. Nothing happens if the name is empty or taken.
@@ -177,41 +182,30 @@ impl Handle {
 
     /// Every app the dock knows, by name.
     pub fn catalogue(&self) -> Vec<AppEntry> {
-        let mut all: Vec<AppEntry> = self
-            .shared
-            .lock()
-            .map(|s| s.known.clone())
-            .unwrap_or_default();
+        let mut all: Vec<AppEntry> = self.with_shared(|s| s.known.clone());
         all.sort_by(|a, b| a.name_lower.cmp(&b.name_lower));
         all
     }
 
     /// The pages' names and the shown one's place.
     pub fn pages(&self) -> (Vec<String>, usize) {
-        self.shared
-            .lock()
-            .map(|s| {
-                (
-                    s.file.pages.iter().map(|t| t.name.clone()).collect(),
-                    s.file.current,
-                )
-            })
-            .unwrap_or_default()
+        self.with_shared(|s| {
+            (
+                s.file.pages.iter().map(|t| t.name.clone()).collect(),
+                s.file.current,
+            )
+        })
     }
 
     /// Change the file under the lock; if `change` says it did, save it and have the window draw again.
     fn edit(&self, change: impl FnOnce(&mut Shared) -> bool) {
-        let changed = self
-            .shared
-            .lock()
-            .map(|mut s| {
-                let changed = change(&mut s);
-                if changed {
-                    store::save_file(&s.file, s.unreadable);
-                }
-                changed
-            })
-            .unwrap_or(false);
+        let changed = self.with_shared(|s| {
+            let changed = change(s);
+            if changed {
+                store::save_file(&s.file, s.unreadable);
+            }
+            changed
+        });
         if changed {
             self.poke();
         }

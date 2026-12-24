@@ -239,7 +239,7 @@ pub fn show(request: Request) {
     let y = request.work.y + (request.work.h - h) / 2;
     let glass = glass_panel(w, h, (x, y), scale);
     let setup = Setup::default();
-    let check = Check::start(&setup.latest);
+    let check = Check::start(&setup.latest, setup.strict);
 
     // SAFETY: `GetModuleHandleW(None)` is this process's own module. `wc` and its class name outlive `RegisterClassW`,
     // and `proc` is an `extern "system"` window procedure.
@@ -456,7 +456,7 @@ fn click(hwnd: HWND, x: f32, y: f32) {
                 }
             }
             Pressed::CancelDownload => b.check.cancel_download(),
-            Pressed::CheckAgain => b.check = Check::start(&b.setup.latest),
+            Pressed::CheckAgain => b.check = Check::start(&b.setup.latest, b.setup.strict),
             Pressed::Close => {}
         }
     });
@@ -595,7 +595,7 @@ mod tests {
 
     #[test]
     fn while_asking_the_only_choice_is_to_close() {
-        let check = Check::start("http://127.0.0.1:1/");
+        let check = Check::start("http://127.0.0.1:1/", false);
         let shown = content(&check, &setup(true), 460.0, 380.0, 1.0);
         assert!(said(&shown).contains("Looking for"));
         let again = shown.buttons.iter().find(|b| b.what == Pressed::CheckAgain);

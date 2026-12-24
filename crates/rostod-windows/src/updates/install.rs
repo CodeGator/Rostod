@@ -9,6 +9,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE,
+};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 use winreg::RegKey;
 
@@ -48,6 +54,8 @@ pub struct Job {
     pub app: PathBuf,
     /// The running Rostod, which has to close first.
     pub pid: u32,
+    /// When that Rostod started (see [`start_of`]), so that a later process with the same pid is not waited for.
+    pub started: u64,
 }
 
 /// How the installing went.
@@ -131,11 +139,17 @@ fn is_installed(program: &Path, folder: &Path) -> bool {
     plain(program) == plain(&folder.join(PROGRAM))
 }
 
-/// A program that comes with Windows.
+/// A program that comes with Windows. The folder is asked of Windows, not read from an environment variable that
+/// the user (or something running as them) can change to name another program, which `msiexec` would then run.
 fn system_program(name: &str) -> std::io::Result<PathBuf> {
-    let system = std::env::var_os("SystemRoot")
-        .ok_or_else(|| std::io::Error::other("Windows' folder is not known"))?;
-    Ok(PathBuf::from(system).join("System32").join(name))
+    use std::os::windows::ffi::OsStringExt;
+    let mut folder = [0u16; 260];
+    // SAFETY: `folder` is the buffer the call is given, and it writes no more than its length.
+    let length = unsafe { GetSystemDirectoryW(Some(&mut folder)) } as usize;
+    if length == 0 || length >= folder.len() {
+        return Err(std::io::Error::other("Windows' folder is not known"));
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&folder[..length])).join(name))
 }
 
 /// The ids of the processes in what `tasklist /FO CSV /NH` printed. Lines of other kinds (it says so when there is
@@ -150,22 +164,47 @@ fn process_ids(listed: &str) -> Vec<u32> {
 
 /// The processes `tasklist` finds with `filter`.
 fn listed(filter: &str) -> Result<Vec<u32>, String> {
-    let mut command =
-        std::process::Command::new(system_program("tasklist.exe").map_err(|e| e.to_string())?);
-    command
-        .args(["/FO", "CSV", "/NH", "/FI", filter])
-        .creation_flags(CREATE_NO_WINDOW);
-    let (sender, answer) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(command.output());
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child =
+        std::process::Command::new(system_program("tasklist.exe").map_err(|e| e.to_string())?)
+            .args(["/FO", "CSV", "/NH", "/FI", filter])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("Windows gave no answer")?;
+    // Read as it comes, so a full pipe cannot hold `tasklist` up.
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
     });
-    match answer.recv_timeout(TASKLIST) {
-        Ok(Ok(out)) if out.status.success() => {
-            Ok(process_ids(&String::from_utf8_lossy(&out.stdout)))
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TASKLIST => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                // Not left running, nor its reader waiting for it.
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err("Windows took too long to answer".into());
+            }
+            Err(e) => return Err(e.to_string()),
         }
-        Ok(Ok(out)) => Err(String::from_utf8_lossy(&out.stdout).trim().to_string()),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err("Windows took too long to answer".into()),
+    };
+    let bytes = reader.join().unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    if status.success() {
+        Ok(process_ids(&text))
+    } else {
+        Err(text.trim().to_string())
     }
 }
 
@@ -209,6 +248,7 @@ pub fn prepare(ready: &Ready) -> std::io::Result<(PathBuf, PathBuf)> {
             sha256: ready.sha256.clone(),
             app,
             pid: std::process::id(),
+            started: start_of(std::process::id()).unwrap_or(0),
         },
     )?;
     Ok((helper, job))
@@ -300,20 +340,52 @@ fn run_installer(installer: &Path, log: &Path) -> std::io::Result<Option<i32>> {
     Ok(status.code())
 }
 
-/// Wait for the process `pid` to end. False if it is still there after [`CLOSING`].
-fn wait_until_gone(pid: u32) -> bool {
-    let started = Instant::now();
-    loop {
-        // If Windows cannot be asked, the installer will find out.
-        match listed(&format!("PID eq {pid}")) {
-            Ok(found) if found.contains(&pid) => {}
-            _ => return true,
-        }
-        if started.elapsed() > CLOSING {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
+/// When the process `pid` started, as Windows counts it (a `FILETIME`), or `None` if there is no such process or it
+/// cannot be asked. A pid is reused once its process has ended; with the time, a process is told from a later one that
+/// has the same pid.
+fn start_of(pid: u32) -> Option<u64> {
+    // SAFETY: no pointers; the handle that comes back is ours, and is closed below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let started = process_start(process);
+    // SAFETY: `process` was opened above and is closed once, here.
+    let _ = unsafe { CloseHandle(process) };
+    started
+}
+
+/// When the open process `process` started.
+fn process_start(process: HANDLE) -> Option<u64> {
+    let mut created = FILETIME::default();
+    let (mut ended, mut kernel, mut user) = (created, created, created);
+    // SAFETY: `process` is open with the right to ask this, and the four values are ones the call fills in.
+    unsafe { GetProcessTimes(process, &mut created, &mut ended, &mut kernel, &mut user) }
+        .ok()
+        .map(|()| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// Wait up to `patience` for the process `pid`, which started at `started` (see [`start_of`]; 0 if that was not
+/// known), to end. False if it is still there. A process that is not there, or is another one that has the pid now,
+/// is as good as ended.
+fn wait_until_gone(pid: u32, started: u64, patience: Duration) -> bool {
+    // SAFETY: no pointers; the handle that comes back is ours, and is closed below.
+    let opened = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        )
+    };
+    // No such process; or one that is not Rostod's to open, which Rostod, run by the same user, cannot be.
+    let Ok(process) = opened else {
+        return true;
+    };
+    let still_ours = started == 0 || process_start(process) == Some(started);
+    let gone = !still_ours
+        // SAFETY: `process` is open with the right to wait for it.
+        || unsafe { WaitForSingleObject(process, u32::try_from(patience.as_millis()).unwrap_or(u32::MAX)) }
+            == WAIT_OBJECT_0;
+    // SAFETY: `process` was opened above and is closed once, here.
+    let _ = unsafe { CloseHandle(process) };
+    gone
 }
 
 /// The helper's whole work.
@@ -321,8 +393,12 @@ pub fn run_helper(job_file: &Path) {
     let (Some(job), Some(folder)) = (read::<Job>(job_file), job_file.parent()) else {
         return;
     };
+    // Only what Rostod itself prepared in an update's folder: the argument is anyone's to give.
+    if !is_update_job(job_file, &job) {
+        return;
+    }
     // A Rostod that does not close is left alone: nothing is installed.
-    if !wait_until_gone(job.pid) {
+    if !wait_until_gone(job.pid, job.started, CLOSING) {
         return;
     }
     let log = folder.join(LOG);
@@ -351,6 +427,18 @@ pub fn run_helper(job_file: &Path) {
     }
 }
 
+/// Whether `job` is one that [`prepare`] made: in a folder made for an update, with its installer beside it.
+fn is_update_job(job_file: &Path, job: &Job) -> bool {
+    let Some(folder) = job_file.parent() else {
+        return false;
+    };
+    is_update_folder(folder)
+        && job
+            .installer
+            .parent()
+            .is_some_and(|p| plain(p) == plain(folder))
+}
+
 /// Whether `folder` is one made for an update.
 fn is_update_folder(folder: &Path) -> bool {
     folder
@@ -364,35 +452,35 @@ fn is_update_folder(folder: &Path) -> bool {
 /// Read the report the helper left, once. The update's files are deleted a little later, when the helper has ended;
 /// the log is kept unless all went well.
 pub fn take_report(path: &Path) -> Option<Report> {
+    // A report is one the helper left in an update's folder, whatever path is given.
+    let folder = path.parent().filter(|f| is_update_folder(f))?;
     let report: Report = read(path)?;
     let _ = std::fs::remove_file(path);
-    if let Some(folder) = path.parent().filter(|f| is_update_folder(f)) {
-        let (folder, well) = (folder.to_path_buf(), report.outcome == Outcome::Installed);
-        std::thread::spawn(move || {
-            for _ in 0..10 {
-                std::thread::sleep(Duration::from_secs(1));
-                if well {
-                    download::discard(&folder);
-                    if !folder.exists() {
-                        break;
-                    }
-                } else {
-                    let helper = folder.join(HELPER);
-                    let _ = std::fs::remove_file(folder.join(JOB));
-                    if let Ok(entries) = std::fs::read_dir(&folder) {
-                        for entry in entries.flatten() {
-                            if entry.path().extension().is_some_and(|e| e == "msi") {
-                                let _ = std::fs::remove_file(entry.path());
-                            }
+    let (folder, well) = (folder.to_path_buf(), report.outcome == Outcome::Installed);
+    std::thread::spawn(move || {
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_secs(1));
+            if well {
+                download::discard(&folder);
+                if !folder.exists() {
+                    break;
+                }
+            } else {
+                let helper = folder.join(HELPER);
+                let _ = std::fs::remove_file(folder.join(JOB));
+                if let Ok(entries) = std::fs::read_dir(&folder) {
+                    for entry in entries.flatten() {
+                        if entry.path().extension().is_some_and(|e| e == "msi") {
+                            let _ = std::fs::remove_file(entry.path());
                         }
                     }
-                    if std::fs::remove_file(&helper).is_ok() || !helper.exists() {
-                        break;
-                    }
+                }
+                if std::fs::remove_file(&helper).is_ok() || !helper.exists() {
+                    break;
                 }
             }
-        });
-    }
+        }
+    });
     Some(report)
 }
 
@@ -430,7 +518,19 @@ mod tests {
             installer,
             app: dir.join(PROGRAM),
             pid: 1,
+            started: 0,
         }
+    }
+
+    /// A folder that is named as an update's is.
+    fn update_scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "{}test-{tag}-{}",
+            download::FOLDER,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
 
     fn scratch(tag: &str) -> PathBuf {
@@ -477,6 +577,49 @@ mod tests {
         assert!(listed("IMAGENAME eq no-such-program.exe")
             .unwrap()
             .is_empty());
+    }
+
+    /// A program that runs for a while, and for as long as it is wanted.
+    fn lingering() -> std::process::Child {
+        std::process::Command::new(system_program("ping.exe").unwrap())
+            .args(["-n", "30", "127.0.0.1"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_process_is_waited_for_only_while_it_is_the_one_that_was_running() {
+        let patience = Duration::from_millis(150);
+        let mut child = lingering();
+        let started = start_of(child.id()).expect("a running process has a start");
+        assert_ne!(started, 0);
+        // The one asked after is still there.
+        assert!(!wait_until_gone(child.id(), started, patience));
+        // The same pid with another start is another process, which nothing waits for.
+        assert!(wait_until_gone(child.id(), started + 1, patience));
+        // Not known when it started: it is waited for all the same.
+        assert!(!wait_until_gone(child.id(), 0, patience));
+        // Once it has ended there is nothing to wait for.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(wait_until_gone(child.id(), started, Duration::from_secs(5)));
+        // This very process has a start too, and it began before the child it made.
+        assert!(start_of(std::process::id()).is_some_and(|ours| ours <= started));
+    }
+
+    #[test]
+    fn the_wait_ends_when_the_process_does() {
+        let mut child = lingering();
+        let (pid, started) = (child.id(), start_of(child.id()).unwrap());
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            child.kill().unwrap();
+            child.wait().unwrap();
+        });
+        assert!(wait_until_gone(pid, started, Duration::from_secs(20)));
+        ender.join().unwrap();
     }
 
     #[test]
@@ -526,7 +669,7 @@ mod tests {
 
     #[test]
     fn the_job_and_the_report_survive_their_files_and_a_report_is_read_once() {
-        let dir = scratch("report");
+        let dir = update_scratch("report");
         let job = job(&dir);
         let file = dir.join(JOB);
         write(&file, &job).unwrap();
@@ -540,9 +683,43 @@ mod tests {
         write(&file, &report).unwrap();
         assert_eq!(take_report(&file), Some(report));
         assert_eq!(take_report(&file), None);
-        // A folder not made for an update is not tidied.
-        assert!(!is_update_folder(&dir) && job.installer.exists());
+        assert!(is_update_job(&file.with_file_name(JOB), &job_of(&dir)));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn job_of(dir: &Path) -> Job {
+        Job {
+            version: "9.0.0".into(),
+            sha256: String::new(),
+            installer: dir.join("Rostod-9.0.0-x64.msi"),
+            app: dir.join(PROGRAM),
+            pid: 1,
+            started: 0,
+        }
+    }
+
+    #[test]
+    fn only_what_an_update_prepared_is_run_or_read() {
+        // A job or a report anywhere else is not one, however well formed.
+        let elsewhere = scratch("elsewhere");
+        let other = job(&elsewhere);
+        write(&elsewhere.join(JOB), &other).unwrap();
+        assert!(!is_update_job(&elsewhere.join(JOB), &other));
+        let report = Report {
+            version: other.version.clone(),
+            outcome: Outcome::Installed,
+            log: elsewhere.join(LOG),
+        };
+        write(&elsewhere.join(REPORT), &report).unwrap();
+        assert_eq!(take_report(&elsewhere.join(REPORT)), None);
+        assert!(elsewhere.join(REPORT).exists(), "and it is not deleted");
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+        // In an update's folder, but with an installer from somewhere else.
+        let ours = update_scratch("job");
+        let mut stray = job_of(&ours);
+        assert!(is_update_job(&ours.join(JOB), &stray));
+        stray.installer = PathBuf::from(r"C:\elsewhereny.msi");
+        assert!(!is_update_job(&ours.join(JOB), &stray));
     }
 
     #[test]

@@ -67,9 +67,15 @@ pub fn forget_stale() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    if !stale(command().as_deref(), &exe) {
+    let entry = command();
+    if !stale(entry.as_deref(), &exe) {
         return;
     }
+    // Said, so that an entry that went missing is not a mystery.
+    crate::log::note(
+        "clearing a stale sign-in entry",
+        &entry.as_deref().unwrap_or_default(),
+    );
     if let Ok(run) =
         RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_READ | KEY_WRITE)
     {
@@ -97,7 +103,16 @@ fn points_at(command: &str, exe: &Path) -> bool {
     let Some(named) = executable_in(command) else {
         return false;
     };
-    named.eq_ignore_ascii_case(&exe.display().to_string())
+    named.eq_ignore_ascii_case(&exe.display().to_string()) || same_file(Path::new(named), exe)
+}
+
+/// Whether two paths are one file, however each is spelled: a `subst` drive, a junction, a short name or a `.\` in
+/// the way. A path that cannot be resolved (the file is gone) is not the same as anything.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -131,6 +146,23 @@ mod tests {
             Some(r#""D:\Rostod\target\debug\rostod.exe" --startup"#),
             exe
         ));
+    }
+
+    #[test]
+    fn another_spelling_of_the_same_file_is_not_stale() {
+        let dir = std::env::temp_dir().join(format!("rostod-startup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("rostod.exe");
+        std::fs::write(&exe, b"x").unwrap();
+        let roundabout = dir.join(".").join("ROSTOD.EXE");
+        let command = format!("\"{}\" --startup", roundabout.display());
+        assert!(points_at(&command, &exe));
+        assert!(!stale(Some(&command), &exe));
+        // Another file is still another file.
+        std::fs::write(dir.join("other.exe"), b"x").unwrap();
+        let other = format!("\"{}\"", dir.join("other.exe").display());
+        assert!(stale(Some(&other), &exe));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

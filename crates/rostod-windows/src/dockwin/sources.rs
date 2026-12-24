@@ -22,9 +22,7 @@ pub(super) fn start(handle: &Handle) {
     let shortcuts = apps::build_index();
     let mut fingerprint = apps::shortcut_roots_fingerprint();
     let mut shortcut_keys: HashSet<String> = shortcuts.iter().map(|e| e.key.clone()).collect();
-    if let Ok(mut shared) = handle.shared.lock() {
-        shared.known = shortcuts;
-    }
+    handle.with_shared(|shared| shared.known = shortcuts);
     // Keeps the list of apps true to what is installed. The Start menu's folders are watched, so a change is
     // heard as it happens and nothing runs while there is none; they are also looked at once a minute, in case
     // the system missed one. The Store apps, which are slow to find and have no folder to watch, are read
@@ -54,7 +52,7 @@ pub(super) fn start(handle: &Handle) {
                 list
             });
             if fresh_shortcuts.is_some() || fresh_store.is_some() {
-                if let Ok(mut shared) = later.shared.lock() {
+                later.with_shared(|shared| {
                     if let Some(list) = fresh_shortcuts {
                         replace_source(&mut shared.known, &mut shortcut_keys, list);
                         changed = true;
@@ -63,7 +61,7 @@ pub(super) fn start(handle: &Handle) {
                         replace_source(&mut shared.known, &mut store_keys, list);
                         changed = true;
                     }
-                }
+                });
             }
             if changed {
                 later.poke();

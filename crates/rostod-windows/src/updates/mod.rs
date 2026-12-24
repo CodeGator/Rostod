@@ -158,10 +158,10 @@ fn read_reply(body: &str) -> Result<Release, Problem> {
     Ok(Release { version, notes })
 }
 
-/// Ask `url` for the latest release.
-fn ask(url: &str) -> Result<Release, Problem> {
+/// Ask `url` for the latest release. `strict` (what [`Setup::strict`] says) asks only over HTTPS.
+fn ask(url: &str, strict: bool) -> Result<Release, Problem> {
     let unreachable = "Rostod could not reach GitHub. Check your internet connection.";
-    let reply = http::get(url, Some("application/vnd.github+json"), false, PATIENCE)
+    let reply = http::get(url, Some("application/vnd.github+json"), strict, PATIENCE)
         .map_err(|e| Problem::with(unreachable, e))?;
     match reply.status {
         200 => {}
@@ -197,13 +197,13 @@ pub fn page_of(latest: Version) -> String {
 }
 
 impl Check {
-    /// Start asking `url`, away from the screen.
-    pub fn start(url: &str) -> Self {
+    /// Start asking `url`, away from the screen. `strict` asks only over HTTPS.
+    pub fn start(url: &str, strict: bool) -> Self {
         let (sender, answer) = channel();
         let url = url.to_string();
         // Left to finish by itself if the window is closed first.
         std::thread::spawn(move || {
-            let _ = sender.send(ask(&url));
+            let _ = sender.send(ask(&url, strict));
         });
         Self {
             state: State::Asking(answer),
@@ -392,7 +392,7 @@ mod tests {
             version: version("9.1.0"),
             notes: "Better docks.".into(),
         };
-        assert_eq!(ask(&url), Ok(release));
+        assert_eq!(ask(&url, false), Ok(release));
         let asked = server.join().unwrap().to_ascii_lowercase();
         assert!(asked.starts_with("get /latest http/1.1"), "{asked}");
         assert!(asked.contains("user-agent: rostod\r\n"), "{asked}");
@@ -416,7 +416,7 @@ mod tests {
             ("200 OK", long.as_str(), "could not be read"),
         ] {
             let (url, server) = stand_in(status, body);
-            let problem = ask(&url).expect_err(why);
+            let problem = ask(&url, false).expect_err(why);
             assert!(problem.text.contains(why), "{why}: {problem:?}");
             server.join().unwrap();
         }
@@ -425,7 +425,7 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().port()
         };
-        let problem = ask(&format!("http://127.0.0.1:{port}/")).unwrap_err();
+        let problem = ask(&format!("http://127.0.0.1:{port}/"), false).unwrap_err();
         assert!(problem.text.contains("could not reach"), "{problem:?}");
     }
 
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     #[ignore = "asks GitHub"]
     fn the_real_github_names_the_latest_release() {
-        let release = ask(LATEST).expect("GitHub answers");
+        let release = ask(LATEST, true).expect("GitHub answers");
         assert!(release.version >= version("0.11.0"), "{release:?}");
     }
 
