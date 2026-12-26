@@ -174,8 +174,8 @@ fn target_exe(entry: &AppEntry, path: &Path) -> Option<String> {
     }
     let exe = crate::icons::shortcut_target(path)
         .map(|exe| exe.to_string_lossy().to_lowercase())
-        // an installer's shortcut names its icon, not its program; the installer knows the program
-        .filter(|exe| !exe.ends_with(".ico"))
+        // an installer's shortcut names its icon (a `.ico`, or an `.exe` kept in the installer's folder), not its program; the installer knows the program
+        .filter(|exe| !exe.ends_with(".ico") && !exe.contains(r"\installer\{"))
         .or_else(|| installed_target(path));
     TARGETS.with(|t| t.borrow_mut().insert(name, (stamp, exe.clone())));
     exe

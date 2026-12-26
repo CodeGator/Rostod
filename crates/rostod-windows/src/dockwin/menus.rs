@@ -18,18 +18,31 @@ pub(super) fn report(what: &str, result: Result<(), context::ShellError>) {
 
 /// A click on item `item`: the launcher opens the page menu, the button the dock's menu, an arrow moves along the
 /// apps, and an app starts.
-pub(super) fn activate(item: usize) {
+pub(super) fn activate(hwnd: HWND, item: usize) {
     match slot_at(item) {
         Some(Slot::Launcher) => page_menu(),
         Some(Slot::Menu) => dock_menu(),
         Some(Slot::App(_)) => {
             if let Some(entry) = entry_at(item) {
+                // an app still starting is not started again by a second click
+                if STATE.with(|s| {
+                    s.borrow()
+                        .as_ref()
+                        .is_some_and(|st| st.launching.contains_key(&entry.key))
+                }) {
+                    return;
+                }
                 // an app already open comes forward rather than starting again
                 if running::focus(&entry) {
                     return_home_later();
                     return;
                 }
-                report("starting an app", context::launch(&entry));
+                let started = context::launch(&entry);
+                let ok = started.is_ok();
+                report("starting an app", started);
+                if ok {
+                    motion::begin_hop(hwnd, &entry.key);
+                }
                 return_home_later();
             }
         }

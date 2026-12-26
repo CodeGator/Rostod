@@ -194,6 +194,40 @@ pub(super) fn auto_poll(hwnd: HWND) {
 
 /// One animation step: sizes follow the pointer's magnification, and the icon under it glows and rises. The timer
 /// stops once everything has settled.
+/// How long an app that shows no window is left hopping before the dock gives up on it.
+const LAUNCH_HOP_SECS: u64 = 12;
+/// How long one hop and the rest after it last, and how much of that is the hop.
+const HOP_PERIOD: f32 = 0.9;
+const HOP_SHARE: f32 = 0.6;
+
+/// How high an icon is in its hop `seconds` after the app was started: 0 (on the dock) to 1 (the top).
+pub(super) fn hop(seconds: f32) -> f32 {
+    let at = seconds.rem_euclid(HOP_PERIOD) / HOP_PERIOD;
+    if at >= HOP_SHARE {
+        return 0.0;
+    }
+    (std::f32::consts::PI * at / HOP_SHARE).sin()
+}
+
+/// `key`'s app was just started: its icon hops until it has a window.
+pub(super) fn begin_hop(hwnd: HWND, key: &str) {
+    let start = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let state = s.as_mut()?;
+        state.launching.insert(key.to_string(), Instant::now());
+        (!state.animating).then(|| {
+            state.animating = true;
+            state.last_tick = Instant::now();
+        })
+    });
+    if start.is_some() {
+        // SAFETY: `hwnd` is the dock's window and this runs on its thread; with no callback the timer posts `WM_TIMER` to it.
+        unsafe {
+            SetTimer(Some(hwnd), ANIM_TIMER, ANIM_MS, None);
+        }
+    }
+}
+
 pub(super) fn tick(hwnd: HWND) {
     let settled = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -228,6 +262,18 @@ pub(super) fn tick(hwnd: HWND) {
         }
 
         let mut moving = false;
+        if !state.launching.is_empty() {
+            // an app that has opened a window has started; one that never does is given up on
+            if now.duration_since(state.last_scan) >= std::time::Duration::from_millis(300) {
+                state.last_scan = now;
+                state.running = running::running_keys(&running::scan(), &state.entries);
+            }
+            let open = &state.running;
+            state.launching.retain(|key, since| {
+                !open.contains(key) && now.duration_since(*since).as_secs() < LAUNCH_HOP_SECS
+            });
+            moving |= !state.launching.is_empty();
+        }
         if state.scroll_anim > 0.0 {
             state.scroll_anim = approach(state.scroll_anim, 0.0, 1.0 - (-SCROLL_RATE * dt).exp());
             moving = true;
@@ -255,6 +301,24 @@ pub(super) fn tick(hwnd: HWND) {
         // SAFETY: `hwnd` is the dock's window; killing a timer that is not set is harmless.
         unsafe {
             let _ = KillTimer(Some(hwnd), ANIM_TIMER);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_starting_apps_icon_hops_up_and_rests_then_hops_again() {
+        assert_eq!(hop(0.0), 0.0);
+        let top = hop(HOP_PERIOD * HOP_SHARE / 2.0);
+        assert!((top - 1.0).abs() < 0.001, "{top}");
+        assert_eq!(hop(HOP_PERIOD * 0.8), 0.0, "at rest between hops");
+        assert!((hop(HOP_PERIOD + HOP_PERIOD * HOP_SHARE / 2.0) - 1.0).abs() < 0.001);
+        for n in 0..200 {
+            let h = hop(n as f32 * 0.037);
+            assert!((0.0..=1.0).contains(&h), "{h}");
         }
     }
 }

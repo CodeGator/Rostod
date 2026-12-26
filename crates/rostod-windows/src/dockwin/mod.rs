@@ -220,6 +220,11 @@ struct State {
     entries: Vec<AppEntry>,
     /// The keys of the shown apps that have a window open, so they are marked.
     running: std::collections::HashSet<String>,
+    /// Apps just started that have no window yet, by key and when: their icons hop until one appears, and a
+    /// second click on them is ignored.
+    launching: HashMap<String, Instant>,
+    /// When the windows were last looked at for a launching app.
+    last_scan: Instant,
     /// What is at each place in the row.
     slots: Vec<Slot>,
     /// How far the apps are scrolled (any number: the row wraps round), and the page they belong to (a new page
@@ -335,6 +340,8 @@ fn run(handle: Handle) {
                 docked: None,
                 entries: Vec::new(),
                 running: Default::default(),
+                launching: HashMap::new(),
+                last_scan: Instant::now(),
                 slots: Vec::new(),
                 scroll: 0,
                 scroll_page: 0,
@@ -639,7 +646,7 @@ unsafe extern "system" fn proc(
             // a click is a press and a release on the same icon
             if let (Some(down), Some(up)) = (pressed, item) {
                 if down == up {
-                    activate(up);
+                    activate(hwnd, up);
                 }
             }
             LRESULT(0)
@@ -1040,6 +1047,16 @@ fn paint(hwnd: HWND) {
         // Just after a scroll the apps slide in from the side they were scrolled toward, fading up, and only
         // show between the arrows.
         let mut frame = frame;
+        // an app that is starting hops, rising from its foot (or, at the top of the screen, hanging from it)
+        for (i, spot) in frame.icons.iter_mut().enumerate() {
+            let hop = state
+                .keys
+                .get(i)
+                .and_then(|key| state.launching.get(key))
+                .map_or(0.0, |since| motion::hop(since.elapsed().as_secs_f32()));
+            let rise = hop * layout.icon * 0.4;
+            spot.foot += if layout.flip { rise } else { -rise };
+        }
         let mut fades = vec![1.0f32; frame.icons.len()];
         let mut clip = (0, i32::MAX);
         // the app being dragged leaves a faint place behind
