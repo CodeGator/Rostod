@@ -17,6 +17,7 @@ pub mod log;
 pub mod monitors;
 pub mod notice;
 pub mod paths;
+pub mod running;
 pub mod single;
 pub mod startup;
 pub mod taskbar;

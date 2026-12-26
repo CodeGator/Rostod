@@ -62,6 +62,7 @@ use crate::icons::{self, Pixels};
 use crate::log;
 use crate::monitors::{self, WorkArea};
 use crate::notice;
+use crate::running;
 use crate::text;
 use crate::wallpaper;
 
@@ -120,6 +121,9 @@ const ANIM_MS: u32 = 16;
 const AUTO_TIMER: usize = 3;
 const AUTO_MS: u32 = 80;
 /// Holding a scroll arrow: after `HOLD_DELAY_MS` the row scrolls an icon every `REPEAT_MS` until the button is let go.
+/// How often the dock looks for which of its apps are running.
+const RUNNING_TIMER: usize = 6;
+const RUNNING_MS: u32 = 2_000;
 const REPEAT_TIMER: usize = 4;
 const REPEAT_MS: u32 = 50;
 const HOLD_DELAY_MS: u128 = 350;
@@ -214,6 +218,8 @@ struct State {
     docked: Option<std::collections::HashSet<String>>,
     /// The docked apps as drawn, in order: the ones in view, when there are more than fit.
     entries: Vec<AppEntry>,
+    /// The keys of the shown apps that have a window open, so they are marked.
+    running: std::collections::HashSet<String>,
     /// What is at each place in the row.
     slots: Vec<Slot>,
     /// How far the apps are scrolled (any number: the row wraps round), and the page they belong to (a new page
@@ -328,6 +334,7 @@ fn run(handle: Handle) {
                 icons,
                 docked: None,
                 entries: Vec::new(),
+                running: Default::default(),
                 slots: Vec::new(),
                 scroll: 0,
                 scroll_page: 0,
@@ -444,6 +451,19 @@ unsafe extern "system" fn proc(
         WM_SPEC => {
             redraw(hwnd);
             SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_MS, None);
+            SetTimer(Some(hwnd), RUNNING_TIMER, RUNNING_MS, None);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == RUNNING_TIMER => {
+            let changed = STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let state = s.as_mut()?;
+                let now = running::running_keys(&running::scan(), &state.entries);
+                (now != state.running).then(|| state.running = now)
+            });
+            if changed.is_some() {
+                paint(hwnd);
+            }
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
@@ -639,6 +659,7 @@ unsafe extern "system" fn proc(
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE => {
             let _ = KillTimer(Some(hwnd), REFRESH_TIMER);
+            let _ = KillTimer(Some(hwnd), RUNNING_TIMER);
             let _ = KillTimer(Some(hwnd), ANIM_TIMER);
             let _ = KillTimer(Some(hwnd), AUTO_TIMER);
             let _ = KillTimer(Some(hwnd), REPEAT_TIMER);
@@ -749,6 +770,7 @@ fn redraw(hwnd: HWND) {
                 .entry(entry.key.clone())
                 .or_insert_with(|| icons::pixels(entry));
         }
+        state.running = running::running_keys(&running::scan(), &entries);
         state.entries = entries.clone();
         state.slots = slots.clone();
         // what each place is called when the pointer rests on it
@@ -1061,6 +1083,12 @@ fn paint(hwnd: HWND) {
             .iter()
             .map(|l| state.label_art.get(l))
             .collect();
+        let marked: Vec<bool> = state
+            .keys
+            .iter()
+            .map(|key| state.running.contains(key))
+            .collect();
+        dockpaint::draw_running(&mut image, layout, &frame, &marked, &state.glows, &fades);
         dockpaint::draw_labels(&mut image, layout, &frame, &labels, &state.glows);
         if let Some(art) = state.label_art.get(&state.caption) {
             let raised = state.glows.iter().copied().fold(0.0, f32::max);

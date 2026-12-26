@@ -5,6 +5,8 @@
 - **Rewrite README.md.** It still describes the egui panel (tabs, pins, themes, the handle, "built
   with egui", the `rostod-app` crate as "the egui/eframe application"). Describe the dock instead:
   what it is, the pages, the preferences, the summon shortcut, the tray, building and releasing.
+- Features still to build are in one list, [docs/roadmap.md](docs/roadmap.md). Open items here are about the
+  state of things, not features. A feature is added to the roadmap, not to another list.
 - The entries below this one (December 7 and 8) are about the old panel. They are history; the
   panel, its settings file and everything in them are gone.
 

@@ -780,6 +780,47 @@ pub fn compose_with(
     img
 }
 
+/// A small dot at the foot of each icon whose app is running. `running` is by icon, as `frame.icons` is.
+pub fn draw_running(
+    img: &mut Bgra,
+    layout: &Layout,
+    frame: &Frame,
+    running: &[bool],
+    glows: &[f32],
+    fades: &[f32],
+) {
+    let s = layout.scale;
+    let radius = 2.0 * s;
+    for (i, spot) in frame.icons.iter().enumerate() {
+        if !running.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let fade = fades.get(i).copied().unwrap_or(1.0);
+        if fade < 0.03 {
+            continue;
+        }
+        // Where the icon's foot is: fixed when the icons rise from it, following the icon when they hang down.
+        let g = glows.get(i).copied().unwrap_or(0.0);
+        let y = if layout.flip {
+            spot.foot + spot.size + LIFT * s * g + 2.5 * s
+        } else {
+            spot.foot + 2.5 * s
+        };
+        let alpha = (0xE0 as f32 * fade) as u8;
+        fill_rrect(
+            img,
+            (
+                spot.x + spot.size / 2.0 - radius,
+                y,
+                radius * 2.0,
+                radius * 2.0,
+            ),
+            radius,
+            (255, 255, 255, alpha),
+        );
+    }
+}
+
 /// The whole dock at rest.
 pub fn render(layout: &Layout, wall: Option<&Bgra>, icons: &[Option<&Pixels>]) -> Option<Bgra> {
     let frame = layout.frame(&[]);
@@ -908,6 +949,30 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_running_app_gets_a_dot_under_its_icon_and_the_others_do_not() {
+        for flip in [false, true] {
+            let mut layout = Layout::new(3, 1.0);
+            layout.flip = flip;
+            let frame = layout.frame(&[]);
+            let mut img = Bgra::new(layout.w as u32, layout.h as u32).unwrap();
+            draw_running(&mut img, &layout, &frame, &[false, true, false], &[], &[]);
+            let lit = |i: usize| {
+                let spot = frame.icons[i];
+                let y = if flip {
+                    spot.foot + spot.size + 4.5
+                } else {
+                    spot.foot + 4.5
+                };
+                img.data.as_chunks::<4>().0
+                    [(y as usize) * img.w as usize + (spot.x + spot.size / 2.0) as usize][3]
+            };
+            assert!(lit(1) > 0, "flip {flip}: the running app is marked");
+            assert_eq!(lit(0), 0, "flip {flip}");
+            assert_eq!(lit(2), 0, "flip {flip}");
         }
     }
 

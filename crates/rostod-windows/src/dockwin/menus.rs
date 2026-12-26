@@ -24,6 +24,11 @@ pub(super) fn activate(item: usize) {
         Some(Slot::Menu) => dock_menu(),
         Some(Slot::App(_)) => {
             if let Some(entry) = entry_at(item) {
+                // an app already open comes forward rather than starting again
+                if running::focus(&entry) {
+                    return_home_later();
+                    return;
+                }
                 report("starting an app", context::launch(&entry));
                 return_home_later();
             }

@@ -189,7 +189,7 @@ fn icon_stamp(entry: &AppEntry) -> u64 {
 
 /// The file a `.lnk` points at, or `None` when it cannot be read: a `.url`
 /// shortcut, a target that has been uninstalled since, or a shell refusal.
-fn shortcut_target(path: &Path) -> Option<PathBuf> {
+pub(crate) fn shortcut_target(path: &Path) -> Option<PathBuf> {
     // SAFETY: COM is started on this thread, the interfaces are used only here, and `wide` is NUL-terminated and outlives
     // `Load`. `buffer` is the length `GetPath` is told.
     unsafe {
