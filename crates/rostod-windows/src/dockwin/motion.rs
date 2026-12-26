@@ -197,8 +197,8 @@ pub(super) fn auto_poll(hwnd: HWND) {
 /// How long an app that shows no window is left hopping before the dock gives up on it.
 const LAUNCH_HOP_SECS: u64 = 12;
 /// How long one hop and the rest after it last, and how much of that is the hop.
-const HOP_PERIOD: f32 = 0.9;
-const HOP_SHARE: f32 = 0.6;
+const HOP_PERIOD: f32 = 0.75;
+const HOP_SHARE: f32 = 0.75;
 
 /// How high an icon is in its hop `seconds` after the app was started: 0 (on the dock) to 1 (the top).
 pub(super) fn hop(seconds: f32) -> f32 {
