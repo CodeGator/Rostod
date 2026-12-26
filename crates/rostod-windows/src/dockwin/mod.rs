@@ -209,6 +209,9 @@ struct State {
     handle: Handle,
     /// Icons already loaded, by app key (the launcher's under `LAUNCHER`); `None` is one that could not be.
     icons: HashMap<String, Option<Pixels>>,
+    /// Every key docked on any page at the last layout; `None` before the first. An app that was not in it has
+    /// just been added, so its icon is drawn again rather than served from either cache.
+    docked: Option<std::collections::HashSet<String>>,
     /// The docked apps as drawn, in order: the ones in view, when there are more than fit.
     entries: Vec<AppEntry>,
     /// What is at each place in the row.
@@ -323,6 +326,7 @@ fn run(handle: Handle) {
                 placed: None,
                 handle: handle.clone(),
                 icons,
+                docked: None,
                 entries: Vec::new(),
                 slots: Vec::new(),
                 scroll: 0,
@@ -667,21 +671,41 @@ fn redraw(hwnd: HWND) {
         let state = s.as_mut()?;
         // The docked keys that can be resolved to an app, in order; one that cannot (a Store app not found
         // yet, an app since uninstalled) stays in the list but is left out of the picture.
-        let (all, page, prefs, page_name): (Vec<AppEntry>, usize, Prefs, String) =
-            state.handle.with_shared(|shared| {
-                (
-                    shared
-                        .file
-                        .current_page()
-                        .apps
-                        .iter()
-                        .filter_map(|key| shared.known.iter().find(|e| e.key == *key).cloned())
-                        .collect(),
-                    shared.file.current,
-                    shared.file.prefs.clone(),
-                    shared.file.current_page().name.clone(),
-                )
-            });
+        let (all, page, prefs, page_name, docked): (
+            Vec<AppEntry>,
+            usize,
+            Prefs,
+            String,
+            std::collections::HashSet<String>,
+        ) = state.handle.with_shared(|shared| {
+            (
+                shared
+                    .file
+                    .current_page()
+                    .apps
+                    .iter()
+                    .filter_map(|key| shared.known.iter().find(|e| e.key == *key).cloned())
+                    .collect(),
+                shared.file.current,
+                shared.file.prefs.clone(),
+                shared.file.current_page().name.clone(),
+                shared
+                    .file
+                    .pages
+                    .iter()
+                    .flat_map(|page| page.apps.iter().cloned())
+                    .collect(),
+            )
+        });
+
+        // An app newly added to the dock gets its icon drawn again, so a changed icon shows at once.
+        if let Some(before) = &state.docked {
+            for key in docked.difference(before) {
+                state.icons.remove(key);
+                icons::forget(key);
+            }
+        }
+        state.docked = Some(docked);
 
         sync_hotkey(state, &prefs.hotkey);
         // the display the preferences name; the one the app sent only if none can be found

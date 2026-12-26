@@ -237,6 +237,13 @@ pub fn clear() {
     }
 }
 
+/// Delete one app's cached icon, so the next load draws it again from the shell.
+pub fn forget(key: &str) {
+    if let Some(path) = cache_file(key) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Drop cached icons no listed app can use any more, then the oldest ones past
 /// the ceiling. Call it once the app list is complete, or store apps would look
 /// like orphans.
