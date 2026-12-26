@@ -30,7 +30,7 @@ use crate::text::{self, Font};
 
 // Metrics in points.
 const WIDTH: f32 = 340.0;
-const HEIGHT: f32 = 500.0;
+const HEIGHT: f32 = 544.0;
 /// How wide the buttons on the display and shortcut rows are.
 const PICK_W: f32 = 158.0;
 const PAD: f32 = 22.0;
@@ -60,6 +60,8 @@ pub struct Geo {
     pub reserve: (f32, f32, f32, f32),
     /// The start-at-sign-in row.
     pub login: (f32, f32, f32, f32),
+    /// The return-to-the-first-page row.
+    pub home: (f32, f32, f32, f32),
     /// The display and shortcut rows: the whole row, and the button at its right.
     pub display: (f32, f32, f32, f32),
     pub display_btn: (f32, f32, f32, f32),
@@ -86,10 +88,11 @@ impl Geo {
             auto: (PAD * s, 208.0 * s, w - PAD * 2.0 * s, 36.0 * s),
             reserve: (PAD * s, 252.0 * s, w - PAD * 2.0 * s, 36.0 * s),
             login: (PAD * s, 296.0 * s, w - PAD * 2.0 * s, 36.0 * s),
-            display: (PAD * s, 344.0 * s, w - PAD * 2.0 * s, 36.0 * s),
-            display_btn: (w - (PAD + PICK_W) * s, 344.0 * s, PICK_W * s, 36.0 * s),
-            keys: (PAD * s, 388.0 * s, w - PAD * 2.0 * s, 36.0 * s),
-            keys_btn: (w - (PAD + PICK_W) * s, 388.0 * s, PICK_W * s, 36.0 * s),
+            home: (PAD * s, 340.0 * s, w - PAD * 2.0 * s, 36.0 * s),
+            display: (PAD * s, 388.0 * s, w - PAD * 2.0 * s, 36.0 * s),
+            display_btn: (w - (PAD + PICK_W) * s, 388.0 * s, PICK_W * s, 36.0 * s),
+            keys: (PAD * s, 432.0 * s, w - PAD * 2.0 * s, 36.0 * s),
+            keys_btn: (w - (PAD + PICK_W) * s, 432.0 * s, PICK_W * s, 36.0 * s),
             refresh: (
                 PAD * s,
                 (HEIGHT - PAD - BUTTON_H) * s,
@@ -475,6 +478,7 @@ fn repaint(hwnd: HWND) {
             (g.auto, "Hide when not in use", b.prefs.auto_hide),
             (g.reserve, "Keep windows clear of the dock", b.prefs.reserve),
             (g.login, "Start when I sign in", b.login),
+            (g.home, "Back to Dock after a minute", b.prefs.return_home),
         ] {
             label(
                 &mut img,
@@ -698,6 +702,10 @@ unsafe extern "system" fn proc(
                             b.recording = !b.recording;
                             return Some(false);
                         }
+                        if inside(b.geo.home, x, y) {
+                            b.prefs.return_home = !b.prefs.return_home;
+                            return Some(true);
+                        }
                         if inside(b.geo.reserve, x, y) {
                             b.prefs.reserve = !b.prefs.reserve;
                             return Some(true);
@@ -806,7 +814,8 @@ mod tests {
             "the reserve row follows it"
         );
         assert!(g.reserve.1 + g.reserve.3 <= g.login.1);
-        assert!(g.login.1 + g.login.3 <= g.display.1);
+        assert!(g.login.1 + g.login.3 <= g.home.1);
+        assert!(g.home.1 + g.home.3 <= g.display.1);
         assert!(g.display.1 + g.display.3 <= g.keys.1);
         assert!(g.keys.1 + g.keys.3 < g.refresh.1, "Refresh is below that");
         assert!(g.display_btn.0 + g.display_btn.2 <= g.w as f32);

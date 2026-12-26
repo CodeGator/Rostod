@@ -11,7 +11,7 @@
 //!
 //! and, anywhere, the dock's preferences: `width=60` (the most of the screen's width it takes, in percent) and
 //! `edge=bottom` (or `top`), `autohide=1` to tuck the dock away until the pointer goes to its edge, and `reserve=1` to keep other windows
-//! clear of it, `monitor=primary` (or `device:\\.\DISPLAY2`) and `hotkey=ctrl+alt+space` (empty for none).
+//! clear of it, `returnhome=1` to go back to the first page a minute after an app is started from another, `monitor=primary` (or `device:\\.\DISPLAY2`) and `hotkey=ctrl+alt+space` (empty for none).
 //!
 //! Keys are the same ones the rest of Rostod uses (a shortcut's path, or `apps:` and an AppUserModelID for a
 //! packaged app). An app may be on any number of pages. Anything else in the file is ignored, so a later version
@@ -80,7 +80,12 @@ pub struct Prefs {
     pub monitor: MonitorChoice,
     /// The global shortcut that brings the dock up (`ctrl+alt+space`), or empty for none.
     pub hotkey: String,
+    /// Whether the dock goes back to the first page [`RETURN_HOME_SECS`] after an app is started from another page.
+    pub return_home: bool,
 }
+
+/// How long after an app is started from another page the dock goes back to the first.
+pub const RETURN_HOME_SECS: u64 = 60;
 
 /// The narrowest and widest the dock may be allowed, in percent of the work area, and the step a slider moves in.
 pub const MIN_WIDTH: u32 = 30;
@@ -96,6 +101,7 @@ impl Default for Prefs {
             reserve: false,
             monitor: MonitorChoice::Primary,
             hotkey: DEFAULT_HOTKEY.to_string(),
+            return_home: true,
         }
     }
 }
@@ -295,6 +301,8 @@ pub fn parse(text: &str) -> Dock {
             prefs.reserve = on.trim() == "1";
         } else if let Some(on) = line.strip_prefix("autohide=") {
             prefs.auto_hide = on.trim() == "1";
+        } else if let Some(on) = line.strip_prefix("returnhome=") {
+            prefs.return_home = on.trim() == "1";
         } else if let Some(choice) = line.strip_prefix("monitor=") {
             prefs.monitor = MonitorChoice::parse(choice);
         } else if let Some(keys) = line.strip_prefix("hotkey=") {
@@ -383,6 +391,11 @@ pub fn render(dock: &Dock) -> String {
         "autohide=1\n"
     } else {
         "autohide=0\n"
+    });
+    text.push_str(if dock.prefs.return_home {
+        "returnhome=1\n"
+    } else {
+        "returnhome=0\n"
     });
     text.push_str(match dock.prefs.edge {
         Edge::Top => "edge=top\n",
@@ -493,6 +506,7 @@ mod tests {
             reserve: true,
             monitor: MonitorChoice::Device(r"\\.\DISPLAY2".to_string()),
             hotkey: "ctrl+shift+d".to_string(),
+            return_home: false,
         };
         assert_eq!(parse(&render(&dock)), dock);
         assert_eq!(parse("width=5\n").prefs.width, MIN_WIDTH);
@@ -683,6 +697,7 @@ mod properties {
                 "edge=",
                 "autohide=",
                 "reserve=",
+                "returnhome=",
                 "monitor=",
                 "hotkey=",
                 "",
