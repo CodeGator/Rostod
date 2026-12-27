@@ -1,4 +1,4 @@
-//! A small diagnostic log, for the failures nobody is looking at: `%LOCALAPPDATA%\Rostod\rostod.log`.
+//! A small diagnostic log, for the failures nobody is looking at: `%LOCALAPPDATA%\CodeGator\Rostod\rostod.log`.
 //!
 //! One line per failure, newest last. When the file passes [`LIMIT`] it is set aside as `rostod.log.1`, the one that
 //! was there becomes `rostod.log.2`, and so on; at most [`LOGS`] files exist, and the oldest is deleted to make room,

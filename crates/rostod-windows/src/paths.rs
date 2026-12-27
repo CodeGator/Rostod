@@ -30,11 +30,11 @@ pub fn local_dir() -> Option<PathBuf> {
     profile_dir(&FOLDERID_LocalAppData, "LOCALAPPDATA")
 }
 
-/// One of the shell's app data folders, under Rostod's own subfolder, and
-/// under `dev` for a build that came out of a `target` folder.
+/// One of the shell's app data folders, under `CodeGator\Rostod`, and under
+/// `dev` there for a build that came out of a `target` folder.
 fn profile_dir(id: &GUID, env: &str) -> Option<PathBuf> {
     let base = known_folder(id).or_else(|| std::env::var_os(env).map(PathBuf::from))?;
-    let rostod = base.join("Rostod");
+    let rostod = base.join("CodeGator").join("Rostod");
     Some(if development_copy() {
         rostod.join("dev")
     } else {

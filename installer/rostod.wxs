@@ -6,7 +6,8 @@
   UpgradeCode must never change: it is how Windows recognises a newer Rostod
   as an upgrade of an installed one.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Rostod"
            Manufacturer="$(var.Manufacturer)"
            Version="$(var.Version)"
@@ -17,12 +18,16 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Rostod is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- The profile (`%APPDATA%\Rostod`) is deliberately not part of this package. Windows
+    <!-- The profile (`%APPDATA%\CodeGator\Rostod`) is deliberately not part of this package. Windows
          Installer only removes files a package owns, so installing, upgrading, repairing or
          uninstalling Rostod can never delete the user's tabs, pins and settings. -->
 
     <Icon Id="rostod.ico" SourceFile="$(var.AssetsDir)\rostod.ico" />
     <Property Id="ARPPRODUCTICON" Value="rostod.ico" />
+
+    <!-- The license, which must be accepted. An install with no UI, or with /passive, doesn't ask. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.License)" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Rostod">

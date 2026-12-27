@@ -1,7 +1,7 @@
 //! Real app icons via the Windows shell image factory, with a disk cache.
 //!
 //! Extraction costs ~30 ms per app, so every icon is stored as raw RGBA under
-//! `%LOCALAPPDATA%\Rostod\icons` and reused until its shortcut changes. The
+//! `%LOCALAPPDATA%\CodeGator\Rostod\icons` and reused until its shortcut changes. The
 //! first run is spread over a few worker threads.
 
 use std::collections::HashSet;

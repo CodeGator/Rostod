@@ -84,7 +84,9 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Install WiX
-        run: dotnet tool install --global wix --version 5.0.2
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
 
       - name: Build the installer
         shell: pwsh

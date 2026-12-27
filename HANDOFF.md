@@ -38,7 +38,7 @@ How it is built:
   (it writes `HKLM\Software\CodeGator\Rostod\InstallFolder`) offers Update now. The live tests are `#[ignore]`: run
   `cargo test -p rostod-windows -- --ignored` to ask the real GitHub. Not yet tried end to end: the update from one
   installed version to the next.
-- `rostod-core/src/dock.rs` is the data and the file format (`%APPDATA%\Rostod\dock`, or
+- `rostod-core/src/dock.rs` is the data and the file format (`%APPDATA%\CodeGator\Rostod\dock`, or
   `...\Rostod\dev\dock` for a build run from `target`): pages, apps, and the preferences. The
   first page is always "Dock" and cannot be renamed or deleted.
 - `rostod-app` is now only `main.rs`: single instance, the dock, and the tray's message loop
@@ -126,10 +126,10 @@ keeps the nub on screen instead, and `off` removes the window altogether.
 `anchor=`, `monitor=` and `size=` only mean something on the machine that wrote them, and the
 backups are recovery data for that same machine, so both moved out of the roamed profile:
 
-- `%APPDATA%\Rostod\settings` — preferences, tabs, pins, hidden apps.
-- `%LOCALAPPDATA%\Rostod\placement` — where the panel sits and which display it opens on.
-- `%LOCALAPPDATA%\Rostod\settings.bak` and `settings.<version>.bak` — the backup copies.
-- `%LOCALAPPDATA%\Rostod\icons` — the icon cache, as before.
+- `%APPDATA%\CodeGator\Rostod\settings` — preferences, tabs, pins, hidden apps.
+- `%LOCALAPPDATA%\CodeGator\Rostod\placement` — where the panel sits and which display it opens on.
+- `%LOCALAPPDATA%\CodeGator\Rostod\settings.bak` and `settings.<version>.bak` — the backup copies.
+- `%LOCALAPPDATA%\CodeGator\Rostod\icons` — the icon cache, as before.
 
 A profile written before the split still carries its placement lines. `parse` applies them, and
 the next save writes them to the local file and drops them from the roamed one, so nothing has to
@@ -173,7 +173,7 @@ they kept coming back after being deleted.
 
 What the evidence showed:
 
-- Tabs live in `%APPDATA%\Rostod\settings`, as `tab=` lines, and every build — debug, portable and
+- Tabs live in `%APPDATA%\CodeGator\Rostod\settings`, as `tab=` lines, and every build — debug, portable and
   MSI — reads that one file.
 - `crates/rostod-app/src/tabs.rs` tests call `settings::save`, and a test process never calls
   `settings::init`, so `settings_file()`'s `%APPDATA%` fallback aimed those saves at the real

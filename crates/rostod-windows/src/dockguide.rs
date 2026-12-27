@@ -161,10 +161,10 @@ const GUIDE: &[Section] = &[
     Section {
         title: "Where things are kept",
         text: &[
-            "\u{2022} Your pages and apps: In the file called dock, in the Rostod folder under %APPDATA%. \
-             Before each save a copy is kept as dock.bak in the Rostod folder under %LOCALAPPDATA%; to \
+            "\u{2022} Your pages and apps: In the file called dock, in the CodeGator\\Rostod folder under %APPDATA%. \
+             Before each save a copy is kept as dock.bak in the CodeGator\\Rostod folder under %LOCALAPPDATA%; to \
              undo a bad change, copy it back over dock.",
-            "\u{2022} The log: rostod.log, in the Rostod folder under %LOCALAPPDATA%. It rolls through four \
+            "\u{2022} The log: rostod.log, in the CodeGator\\Rostod folder under %LOCALAPPDATA%. It rolls through four \
              files, so it never grows without limit. Attach it when you report a problem.",
             "If Rostod cannot read your dock file, it tells you, leaves the file alone and keeps what you \
              change in a file called dock.new beside it.",
