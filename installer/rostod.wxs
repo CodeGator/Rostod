@@ -7,7 +7,8 @@
   as an upgrade of an installed one.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Package Name="Rostod"
            Manufacturer="$(var.Manufacturer)"
            Version="$(var.Version)"
@@ -21,6 +22,12 @@
     <!-- The profile (`%APPDATA%\CodeGator\Rostod`) is deliberately not part of this package. Windows
          Installer only removes files a package owns, so installing, upgrading, repairing or
          uninstalling Rostod can never delete the user's tabs, pins and settings. -->
+
+    <!-- A running Rostod is asked to close before its files are replaced, and ended if it will not. The tray
+         keeps it running with no window to answer a Restart Manager prompt, so it also handles the end-session
+         messages (see the dock window's procedure). -->
+    <util:CloseApplication Id="CloseRostod" Target="rostod.exe" CloseMessage="yes" EndSessionMessage="yes"
+                           RebootPrompt="no" TerminateProcess="1" Timeout="5" />
 
     <Icon Id="rostod.ico" SourceFile="$(var.AssetsDir)\rostod.ico" />
     <Property Id="ARPPRODUCTICON" Value="rostod.ico" />

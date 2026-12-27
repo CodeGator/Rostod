@@ -33,10 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageTimeoutW,
     SetTimer, ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_ARROW, MA_NOACTIVATE, MSG,
     SMTO_ABORTIFHUNG, SPI_SETDESKWALLPAPER, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSW, WS_EX_ACCEPTFILES, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DROPFILES, WM_ENDSESSION,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_ACCEPTFILES,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use rostod_core::apps::{AppEntry, Target};
@@ -664,7 +664,18 @@ unsafe extern "system" fn proc(
         }
         // Clicking the dock must not take the keyboard from whatever has it.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // The installer (through Windows' Restart Manager) and a shutting-down session ask a program to end this
+        // way. Agree to it, and end the whole program, not only the dock: the tray's loop is what keeps it running.
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                crate::tray::quit();
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
+            // A closed dock is the end of Rostod (Quit does the same), so the installer's close message ends it too.
+            crate::tray::quit();
             let _ = KillTimer(Some(hwnd), REFRESH_TIMER);
             let _ = KillTimer(Some(hwnd), RUNNING_TIMER);
             let _ = KillTimer(Some(hwnd), ANIM_TIMER);

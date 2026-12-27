@@ -34,7 +34,7 @@ $body = (Get-Content -LiteralPath LICENSE -Raw) -replace '([\\{}])', '\$1' -repl
 Set-Content -LiteralPath $license -Encoding ascii -Value "{\rtf1\ansi{\fonttbl{\f0 Segoe UI;}}\f0\fs18 $body}"
 
 Write-Host "Building installer $msi ..."
-wix build installer\rostod.wxs -arch x64 -ext WixToolset.UI.wixext `
+wix build installer\rostod.wxs -arch x64 -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
     -d "Version=$version" `
     -d "Manufacturer=$Manufacturer" `
     -d "BinDir=$(Join-Path $root 'target\release')" `
