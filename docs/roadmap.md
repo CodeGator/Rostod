@@ -25,7 +25,7 @@ Suggested first two: pages by hotkey, and the icon size and magnification settin
 
 ## Pages and apps
 
-- [x] Back to the first page a minute after an app is started from another: a switch in Preferences
+- [x] Back to the first page after a minute with the dock left alone on another: a switch in Preferences
   (`returnhome=` in the dock file, on by default; `RETURN_HOME_SECS` in `dock.rs`). Not yet seen in the app.
   - [ ] Choose the delay (30 s, 1 min, 5 min, never) instead of a fixed minute.
   - [ ] A page marked "sticky" that never returns.

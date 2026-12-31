@@ -213,6 +213,12 @@ impl Handle {
         })
     }
 
+    /// Have the window start, restart or drop its wait before going back to the first page, as the page shown
+    /// and the preference now say.
+    pub(super) fn home_later(&self) {
+        self.post(WM_HOME_LATER);
+    }
+
     /// Change the file under the lock; if `change` says it did, save it and have the window draw again.
     fn edit(&self, change: impl FnOnce(&mut Shared) -> bool) {
         let changed = self.with_shared(|s| {
@@ -224,6 +230,7 @@ impl Handle {
         });
         if changed {
             self.poke();
+            self.home_later();
         }
     }
 

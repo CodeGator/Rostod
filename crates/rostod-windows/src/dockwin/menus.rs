@@ -16,6 +16,13 @@ pub(super) fn report(what: &str, result: Result<(), context::ShellError>) {
     }
 }
 
+/// An app was used: if it was on a page other than the first, the minute before going back begins again.
+fn home_later() {
+    if let Some(handle) = global() {
+        handle.home_later();
+    }
+}
+
 /// A click on item `item`: the launcher opens the page menu, the button the dock's menu, an arrow moves along the
 /// apps, and an app starts.
 pub(super) fn activate(hwnd: HWND, item: usize) {
@@ -34,7 +41,7 @@ pub(super) fn activate(hwnd: HWND, item: usize) {
                 }
                 // an app already open comes forward rather than starting again
                 if running::focus(&entry) {
-                    return_home_later();
+                    home_later();
                     return;
                 }
                 let started = context::launch(&entry);
@@ -43,35 +50,11 @@ pub(super) fn activate(hwnd: HWND, item: usize) {
                 if ok {
                     motion::begin_hop(hwnd, &entry.key);
                 }
-                return_home_later();
+                home_later();
             }
         }
         _ => {}
     }
-}
-
-/// After an app is started from a page other than the first, go back to the first one minute later (if the preference
-/// is on). Each start begins the minute again, so only the last one's timer acts.
-fn return_home_later() {
-    static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let Some(handle) = global() else {
-        return;
-    };
-    let (wanted, page) = handle.with_shared(|s| (s.file.prefs.return_home, s.file.current));
-    if !wanted || page == 0 {
-        return;
-    }
-    let mine = LATEST.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(
-            rostod_core::dock::RETURN_HOME_SECS,
-        ));
-        if LATEST.load(std::sync::atomic::Ordering::SeqCst) == mine
-            && handle.with_shared(|s| s.file.prefs.return_home)
-        {
-            handle.switch_to(0);
-        }
-    });
 }
 
 /// What a menu for item `item` needs: where to rise from, the scale, the work area and the dock's handle.

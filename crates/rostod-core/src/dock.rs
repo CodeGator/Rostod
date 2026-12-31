@@ -11,7 +11,7 @@
 //!
 //! and, anywhere, the dock's preferences: `width=60` (the most of the screen's width it takes, in percent) and
 //! `edge=bottom` (or `top`), `autohide=1` to tuck the dock away until the pointer goes to its edge, and `reserve=1` to keep other windows
-//! clear of it, `returnhome=1` to go back to the first page a minute after an app is started from another, `monitor=primary` (or `device:\\.\DISPLAY2`) and `hotkey=ctrl+alt+space` (empty for none).
+//! clear of it, `returnhome=1` to go back to the first page after a minute with the dock left alone on another, `monitor=primary` (or `device:\\.\DISPLAY2`) and `hotkey=ctrl+alt+space` (empty for none).
 //!
 //! Keys are the same ones the rest of Rostod uses (a shortcut's path, or `apps:` and an AppUserModelID for a
 //! packaged app). An app may be on any number of pages. Anything else in the file is ignored, so a later version
@@ -80,11 +80,11 @@ pub struct Prefs {
     pub monitor: MonitorChoice,
     /// The global shortcut that brings the dock up (`ctrl+alt+space`), or empty for none.
     pub hotkey: String,
-    /// Whether the dock goes back to the first page [`RETURN_HOME_SECS`] after an app is started from another page.
+    /// Whether the dock goes back to the first page once left alone on another for [`RETURN_HOME_SECS`].
     pub return_home: bool,
 }
 
-/// How long after an app is started from another page the dock goes back to the first.
+/// How long the dock is left alone on another page before it goes back to the first.
 pub const RETURN_HOME_SECS: u64 = 60;
 
 /// The narrowest and widest the dock may be allowed, in percent of the work area, and the step a slider moves in.

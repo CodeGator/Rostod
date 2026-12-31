@@ -102,6 +102,11 @@ const WM_APPBAR: u32 = WM_APP + 2;
 const WM_SUMMON: u32 = WM_APP + 3;
 /// Draw every icon again from the shell.
 const WM_FRESH_ICONS: u32 = WM_APP + 4;
+/// Something was done on the dock: the wait before going back to the first page begins again.
+const WM_HOME_LATER: u32 = WM_APP + 6;
+/// Goes back to the first page once the dock has been left alone on another one.
+const HOME_TIMER: usize = 7;
+const HOME_MS: u32 = (rostod_core::dock::RETURN_HOME_SECS * 1000) as u32;
 /// How long a summoned dock stays out while the pointer is elsewhere.
 const SUMMON_MS: u64 = 5000;
 /// The wallpaper may change (a slideshow), so the glass is made again now and then.
@@ -399,6 +404,8 @@ fn run(handle: Handle) {
         }));
         // Draw as soon as the window is up.
         let _ = PostMessageW(Some(hwnd), WM_SPEC, WPARAM(0), LPARAM(0));
+        // The page shown when Rostod was last closed may not be the first.
+        handle.home_later();
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -497,10 +504,28 @@ unsafe extern "system" fn proc(
         WM_FRESH_ICONS => {
             STATE.with(|s| {
                 if let Some(state) = s.borrow_mut().as_mut() {
-                    state.icons.clear();
+                    // Only the apps' icons are read again. The dock's own buttons, whose keys start with NUL, are
+                    // drawn once when the window is made, so dropping them would leave their places blank.
+                    state.icons.retain(|key, _| key.starts_with('\0'));
                 }
             });
             redraw(hwnd);
+            LRESULT(0)
+        }
+        WM_HOME_LATER => {
+            arm_home(hwnd);
+            LRESULT(0)
+        }
+        // While the dock is in use the timer is left to run, so it asks again a minute later: a page must not
+        // change under a menu that is about to add to it.
+        WM_TIMER if wparam.0 == HOME_TIMER => {
+            if !in_use() {
+                let _ = KillTimer(Some(hwnd), HOME_TIMER);
+                let handle = STATE.with(|s| s.borrow().as_ref().map(|st| st.handle.clone()));
+                if let Some(handle) = handle {
+                    handle.switch_to(0);
+                }
+            }
             LRESULT(0)
         }
         WM_SUMMON => {
@@ -682,6 +707,7 @@ unsafe extern "system" fn proc(
             let _ = KillTimer(Some(hwnd), AUTO_TIMER);
             let _ = KillTimer(Some(hwnd), REPEAT_TIMER);
             let _ = KillTimer(Some(hwnd), WALL_TIMER);
+            let _ = KillTimer(Some(hwnd), HOME_TIMER);
             sync_appbar(hwnd, None);
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
@@ -700,6 +726,35 @@ unsafe extern "system" fn proc(
         }
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
     }
+}
+
+/// Start the wait before going back to the first page, or drop it if there is nothing to go back from.
+fn arm_home(hwnd: HWND) {
+    let Some(handle) = STATE.with(|s| s.borrow().as_ref().map(|st| st.handle.clone())) else {
+        return;
+    };
+    let wanted = handle.with_shared(|s| s.file.prefs.return_home && s.file.current != 0);
+    // SAFETY: `hwnd` is the dock's window and this runs on its thread; setting a timer that is set restarts it,
+    // and killing one that is not is harmless.
+    unsafe {
+        if wanted {
+            SetTimer(Some(hwnd), HOME_TIMER, HOME_MS, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), HOME_TIMER);
+        }
+    }
+}
+
+/// Whether the pointer is on the dock, something is being dragged, or one of its menus or boxes is up.
+fn in_use() -> bool {
+    drag::active()
+        || dockmenu::is_open()
+        || dockinput::is_open()
+        || dockprefs::is_open()
+        || dockabout::is_open()
+        || dockguide::is_open()
+        || dockupdate::is_open()
+        || STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.pointer.is_some()))
 }
 
 /// Lay the dock out again: resolve the docked list, load the icons and capture the wallpaper behind the window.
